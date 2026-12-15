@@ -24,7 +24,7 @@ Full text: `docs/engineering-standards.md` of the `home-server` repository (Fren
 3. **Types and docs**: annotated signatures (Python), JSDoc `@typedef` for data shapes (JavaScript); a docstring or JSDoc that says WHY on every module and shared function.
 4. **Errors and output**: precise exceptions, never swallowed in silence, `raise … from error`; `logging` instead of `print` outside interactive tools.
 5. **Contracts**: a key, path or protocol word read by another program (often French) is never renamed on one side only; produce it from English attributes and read it through English locals.
-6. **A readability pass changes no behaviour**: characterization test first, output compared before and after, `grep -rn` every rename across the repository (tools, tests, units, installers), entry points keep their name and command line, no bug fixed in passing (it goes in the report), one commit per module on `refactor/<language>-readability-<module>`, never pushed to `main` without the owner's validation. A new test must fail when the rule it pins is broken.
+6. **A readability pass changes no behaviour**: characterization test first, output compared before and after, `grep -rn` every rename across the repository (tools, tests, units, installers), entry points keep their name and command line, no bug fixed in passing (it goes in the report), one commit per module on `refactor/<language>-readability-<module>`, merged through a checked pull request. A new test must fail when the rule it pins is broken.
 
 ## Behaviour you must not break
 
@@ -34,5 +34,5 @@ Full text: `docs/engineering-standards.md` of the `home-server` repository (Fren
 
 ## Operational rules
 
-- **Never push directly to `main`** without the owner's explicit validation: a green push to `main` fast-forwards `production`, which the home server deploys.
+- **Use a pull request for every development** (Benjamin, 15/12/2026): run checks, push a dedicated branch and open a PR. Record the ticket and checks, merge after applicable CI passes without waiting for human approval, then verify deployment. Never push directly to `main` or `production`.
 - No pairing key, certificate or address in the repository.

@@ -25,4 +25,6 @@ python3 -m py_compile bridge/*.py && ruff check bridge && ruff format --check br
 
 ## Deployment
 
-A green push to `main` moves `production`, which the home server's deployer pulls and applies. Agents never push to `main` without the owner's validation.
+A green push to `main` moves `production`, which the home server's deployer pulls and applies. Every development goes through a pull request; agents merge after applicable checks without human approval.
+
+Agents use one dedicated branch and pull request per development, link the ticket and checks, and never push directly to `main` or `production`. Merge after applicable checks without asking for human approval (Benjamin, 15/12/2026). If CI explicitly skips all changed paths, record the skipped CI and run local checks.
