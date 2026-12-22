@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Wake an LG TV through HDMI-CEC when homebridge-webos-tv sends its Wake-on-LAN packet.
 
-Usage: cec-wake.py <TV MAC address> <Chromecast name>
+Usage: cec-wake.py <TV MAC address> <Chromecast name> [Chromecast MAC address]
+
+The last argument is for a box that sleeps deeply: it is woken up over Wake-on-LAN first.
 
 Over Wi-Fi the LG TV ignores Wake-on-LAN (tested on a 49UH603V on 2026-10-30), but the
 Chromecast plugged into it can turn it on through HDMI-CEC. homebridge-webos-tv is configured
@@ -14,11 +16,13 @@ import sys
 import time
 
 import pychromecast
+from wake_on_lan import kept_awake, magic_packet
 
-if len(sys.argv) != 3:
-    sys.exit("usage: cec-wake.py <TV MAC address> <Chromecast name>")
+if len(sys.argv) not in (3, 4):
+    sys.exit("usage: cec-wake.py <TV MAC address> <Chromecast name> [Chromecast MAC address]")
 CHROMECAST_NAME = sys.argv[2]
-MAGIC_PACKET = b"\xff" * 6 + bytes.fromhex(sys.argv[1].replace(":", "")) * 16
+CHROMECAST_MAC = sys.argv[3] if len(sys.argv) == 4 else None
+MAGIC_PACKET = magic_packet(sys.argv[1])
 COOLDOWN_SECONDS = 30  # the webOS plugin repeats its packet until the TV answers
 WOL_PORT = 9
 CAST_APP_ID = "CC1AD845"  # Google's Default Media Receiver
@@ -59,7 +63,8 @@ def main():
         if sender == "127.0.0.1" and packet == MAGIC_PACKET and time.time() - last_wake > COOLDOWN_SECONDS:
             last_wake = time.time()
             try:
-                wake_tv()
+                with kept_awake(CHROMECAST_MAC):
+                    wake_tv()
             except Exception as error:
                 print("wake failed:", error, flush=True)
 

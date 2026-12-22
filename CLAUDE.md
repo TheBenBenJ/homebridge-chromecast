@@ -11,7 +11,8 @@ Homebridge plugin: a Chromecast with Google TV as a HomeKit television, with its
    ```sh
    npx --yes @biomejs/biome@2.6.8 check .
    node --test
-   python3 -m py_compile bridge/*.py && ruff check bridge && ruff format --check bridge
+   python3 -I test/test_bridges.py
+   python3 -m py_compile bridge/*.py && ruff check bridge test && ruff format --check bridge test
    ```
    Check that a new test fails when the rule it pins is broken (change the code, watch it fail, restore it).
 

@@ -11,6 +11,7 @@
  * them only together with bridge/chromecast-bridge.py.
  *   POST /touche {"touche": "<key name>"}  ->  {"ok": true | false}
  *   GET  /etat                              ->  {"etat": "ok" | "a_associer" | "injoignable", "allume": true | false, ...}
+ *   ("injoignable" comes with "allume": false for a box known to be unreachable while it sleeps)
  */
 
 const PLUGIN_NAME = 'homebridge-chromecast';
@@ -136,7 +137,7 @@ class ChromecastPlatform {
         const state = await (
           await fetch(`${BRIDGE_URL}/etat`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
         ).json();
-        if (state.etat === 'ok' && state.allume != null && state.allume !== isOn) {
+        if (state.etat !== 'a_associer' && state.allume != null && state.allume !== isOn) {
           isOn = state.allume;
           tv.updateCharacteristic(Characteristic.Active, isOn ? 1 : 0);
         }

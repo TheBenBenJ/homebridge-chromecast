@@ -94,6 +94,17 @@ and set `"broadcastAdr": "127.0.0.1"` in the homebridge-webos-tv configuration, 
 wake packet reaches the script. The script listens on UDP port 9: on Linux it needs root or the
 `CAP_NET_BIND_SERVICE` capability.
 
+### Optional: a box that sleeps deeply
+
+Some Android TV boxes (seen on a Xiaomi one) leave the network as soon as they sleep, whatever their settings:
+neither script finds them any more. Give the box's own Wi-Fi MAC address as last argument, and both scripts wake
+it up with Wake-on-LAN packets first:
+
+```sh
+venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address>
+venv/bin/python bridge/cec-wake.py <TV MAC address> "<Chromecast name>" <Chromecast MAC address>
+```
+
 ### Running as services
 
 Both scripts must run permanently and be restarted when they exit: the bridge exits on purpose
@@ -170,6 +181,9 @@ repository (`docs/operations.md`).
 - **Power is a toggle, followed by polling.** The remote protocol only has a power toggle key.
   The plugin sends it only when HomeKit asks for the opposite of the known state, and polls the
   bridge every 10 s so that the known state follows the physical remote.
+- **A sleeping box counts as off.** With its MAC address configured, unreachable means asleep, so the plugin shows
+  it off and sends the power key again; the bridge then wakes the box, reconnects, and only presses power if it is
+  still off. The packets are repeated because the box falls asleep again within seconds.
 - **Relative volume, and Info opens Home.** The protocol has volume up, down and mute keys but
   no absolute volume, hence relative control (the iPhone volume buttons while the remote is
   open). HomeKit defines no Home key, so Info (and Exit) open the Google TV home screen.
@@ -199,7 +213,7 @@ The plugin is the only client. Names are French and part of the contract (see ab
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable) |
+| `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable; with `"allume": false` when the MAC address is configured: asleep) |
 | `POST /touche` | `{"touche": "<key>"}` | `{"ok": true}` when sent and connected; 400 for an unknown key |
 | `POST /association` | `{}` shows a code; `{"code": "ABC123"}` completes the pairing | `{"ok": true}`, or `{"ok": false, "erreur": "<message>"}` |
 
