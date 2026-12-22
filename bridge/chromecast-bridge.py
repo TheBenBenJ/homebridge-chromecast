@@ -4,7 +4,10 @@
 Keeps an Android TV Remote protocol connection open (androidtvremote2) and serves it to the
 plugin over HTTP.
 
-Usage: chromecast-bridge.py <Chromecast name>
+Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address]
+
+The MAC address is for a box that sleeps deeply, unreachable while it is off: it then counts as off, and the
+power key wakes it up over Wake-on-LAN.
 
 Keep it running as a service (systemd or launchd, see README). It listens on 127.0.0.1:5052 only
 and has no authentication: only the Homebridge plugin talks to it. The pairing certificate and
@@ -13,6 +16,7 @@ key live in ~/.homebridge/chromecast, outside the repository.
 HTTP API. Paths, field names and values are a contract with index.js and stay in French:
 GET  /etat         {"etat": "ok" | "a_associer" | "injoignable", "allume", "app", "volume", "muet"}
                    (a_associer = pairing needed, injoignable = unreachable, allume = on, muet = muted)
+                   With a MAC address, "injoignable" comes with "allume": false.
 POST /touche       {"touche"}: one key name from KEYS
 POST /association  {} shows a code on the Chromecast screen, {"code"} completes the pairing
 """
@@ -27,11 +31,15 @@ from pathlib import Path
 
 import pychromecast
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
+from wake_on_lan import kept_awake, magic_packet
 
 CERT_DIR = Path.home() / ".homebridge/chromecast"
-if len(sys.argv) != 2:
-    sys.exit("usage: chromecast-bridge.py <Chromecast name>")
+if len(sys.argv) not in (2, 3):
+    sys.exit("usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address]")
 CHROMECAST_NAME = sys.argv[1]
+CHROMECAST_MAC = sys.argv[2] if len(sys.argv) == 3 else None
+if CHROMECAST_MAC:
+    magic_packet(CHROMECAST_MAC)  # a wrong address stops the bridge now, not at the first power key
 PORT = 5052
 CLIENT_NAME = (
     "Homebridge Mac"  # name this remote shows on the Chromecast; unchanged so the existing pairing stays as it is
@@ -40,6 +48,8 @@ MAX_OUTAGE_SECONDS = 300  # unreachable this long: exit, so that the service man
 RETRY_SECONDS = 20
 DISCOVERY_TIMEOUT_SECONDS = 8
 PAIRING_TIMEOUT_SECONDS = 20
+WAKE_TIMEOUT_SECONDS = 40
+POWER_STATE_TIMEOUT_SECONDS = 3  # the box announces its power state just after the connection
 
 # Statuses reported by GET /etat (contract values).
 STATUS_OK = "ok"
@@ -72,6 +82,8 @@ loop = (
 remote = None  # AndroidTVRemote, created once the Chromecast has been found
 state = {"status": STATUS_UNREACHABLE}  # "status", plus "reachable" once androidtvremote2 reports it
 outage_timer = None
+connection_task = None  # connect(), when started by start_connection()
+wake_task = None  # wake_and_power_on() in progress, or the last one
 
 
 def find_host():
@@ -117,9 +129,54 @@ async def connect():
             await asyncio.sleep(RETRY_SECONDS)
             continue
         state["status"] = STATUS_OK
+        on_availability_changed(True)  # forgets the outage of a previous connection
         remote.add_is_available_updated_callback(on_availability_changed)
         remote.keep_reconnecting(lambda: state.update(status=STATUS_NEEDS_PAIRING))
         return
+
+
+def start_connection():
+    """Run connect() in the background. Called on the event loop."""
+    global connection_task
+    connection_task = loop.create_task(connect())
+
+
+def is_connected():
+    return state["status"] == STATUS_OK and state.get("reachable", True)
+
+
+async def wake_and_power_on():
+    """Wake the sleeping box over the network, connect again, then turn it on if it is not on already.
+
+    A new connection, because the retries of the old one are up to 30 s apart and the box only stays awake briefly.
+    """
+    if connection_task:
+        connection_task.cancel()
+    if remote:
+        remote.disconnect()
+    state["status"] = STATUS_UNREACHABLE
+    with kept_awake(CHROMECAST_MAC):
+        try:
+            await asyncio.wait_for(connect(), WAKE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            print("the box did not wake up", flush=True)
+            start_connection()
+            return
+        if state["status"] != STATUS_OK:
+            return
+        deadline = loop.time() + POWER_STATE_TIMEOUT_SECONDS
+        while remote.is_on is None and loop.time() < deadline:
+            await asyncio.sleep(0.1)
+        if not remote.is_on:
+            remote.send_key_command(KEYS["marche"])
+        print("box woken up", flush=True)
+
+
+def start_wake():
+    """Start wake_and_power_on() unless it is already running. Called on the event loop."""
+    global wake_task
+    if wake_task is None or wake_task.done():
+        wake_task = loop.create_task(wake_and_power_on())
 
 
 async def finish_pairing(code):
@@ -134,8 +191,10 @@ def run_in_loop(coro, timeout=PAIRING_TIMEOUT_SECONDS):
 
 def read_state():
     """Body of GET /etat."""
-    if state["status"] != STATUS_OK or not state.get("reachable", True):
-        return {"etat": STATUS_UNREACHABLE if state["status"] == STATUS_OK else state["status"]}
+    if not is_connected():
+        status = STATUS_UNREACHABLE if state["status"] == STATUS_OK else state["status"]
+        sleeping = CHROMECAST_MAC and status == STATUS_UNREACHABLE and (wake_task is None or wake_task.done())
+        return {"etat": status, "allume": False} if sleeping else {"etat": status}
     volume = remote.volume_info or {}
     return {
         "etat": STATUS_OK,
@@ -179,6 +238,9 @@ class Handler(BaseHTTPRequestHandler):
         key = KEYS.get(body.get("touche"))
         if not key:
             return self.reply({"ok": False}, 400)
+        if key == KEYS["marche"] and CHROMECAST_MAC and read_state()["etat"] == STATUS_UNREACHABLE:
+            loop.call_soon_threadsafe(start_wake)
+            return self.reply({"ok": True})
         if remote is None:
             return self.reply({"ok": False})
         try:
@@ -202,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     CERT_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=loop.run_forever, daemon=True).start()
-    asyncio.run_coroutine_threadsafe(connect(), loop)
+    loop.call_soon_threadsafe(start_connection)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

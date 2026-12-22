@@ -9,9 +9,11 @@ Quick reference for coding agents working in this repository. Rules: [`CLAUDE.md
 | `index.js` | The plugin: `ChromecastPlatform` publishes the television (remote keys, volume, power, one input) and follows its state. |
 | `bridge/chromecast-bridge.py` | Local HTTP bridge (`/touche`, `/etat`, pairing) holding the Android TV Remote connection. |
 | `bridge/cec-wake.py` | HDMI-CEC wake-up helper. |
+| `bridge/wake_on_lan.py` | Keeps a deeply sleeping box awake with repeated Wake-on-LAN packets, for both scripts. |
 | `bridge/requirements.txt` | Pinned Python dependencies of the bridge. |
 | `config.schema.json` | Settings shown in the Homebridge UI. |
 | `test/plugin.test.js` | Offline tests (`node --test`): fake HomeKit, fake bridge, mock clock. |
+| `test/test_bridges.py` | Offline tests of the Python bridges, with stubbed dependencies. |
 | `biome.json`, `pyproject.toml` | Lint and format rules (Biome 2.6.8 through `npx`; Ruff for the bridge). |
 | `.github/workflows/ci.yml` | Checks, then promotion of `main` to `production`. |
 
@@ -20,7 +22,8 @@ Quick reference for coding agents working in this repository. Rules: [`CLAUDE.md
 ```sh
 npx --yes @biomejs/biome@2.6.8 check .
 node --test
-python3 -m py_compile bridge/*.py && ruff check bridge && ruff format --check bridge
+python3 -I test/test_bridges.py
+python3 -m py_compile bridge/*.py && ruff check bridge test && ruff format --check bridge test
 ```
 
 ## Deployment

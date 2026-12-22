@@ -255,6 +255,24 @@ describe('power', () => {
     assert.deepEqual(tv.updates.at(-1), [Characteristic.Active, 1]);
   });
 
+  test('a box that is unreachable because it sleeps is off, so that HomeKit can turn it on again', async () => {
+    fakeBridge({ state: { etat: 'ok', allume: true } });
+    const { tv } = publish();
+    const active = tv.getCharacteristic(Characteristic.Active);
+    mock.timers.tick(10000);
+    await flush();
+    fakeBridge({ state: { etat: 'injoignable' } });
+    mock.timers.tick(10000);
+    await flush();
+    assert.equal(active.getter(), 1, 'no known power state: the last one is kept');
+    fakeBridge({ state: { etat: 'injoignable', allume: false } });
+    mock.timers.tick(10000);
+    await flush();
+    assert.equal(active.getter(), 0);
+    await active.setter(1);
+    assert.deepEqual(keysSent(), ['marche']);
+  });
+
   test('an unreachable or unpaired bridge keeps the last known state', async () => {
     fakeBridge({ state: { etat: 'a_associer', allume: true } });
     const { tv } = publish();

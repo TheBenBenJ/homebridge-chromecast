@@ -63,12 +63,16 @@ jobs:
         # test/plugin.test.js: a fake HomeKit and a fake bridge; no network, no Chromecast, no pairing.
         run: node --test
 
+      - name: Offline tests of the bridges
+        # The bridges' dependencies are replaced by stubs; no network.
+        run: python3 -I test/test_bridges.py
+
       - name: Python bridge (compile, Ruff lint and format)
         run: |
           python3 -m py_compile bridge/*.py
           pip install --quiet ruff
-          ruff check bridge
-          ruff format --check bridge
+          ruff check bridge test
+          ruff format --check bridge test
 
       - name: Promote to production
         # Fast-forward only: GitHub refuses anything else, and the run turns red.
