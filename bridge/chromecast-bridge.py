@@ -26,8 +26,10 @@ import json
 import os
 import sys
 import threading
+from collections.abc import Coroutine
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pychromecast
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
@@ -44,7 +46,8 @@ PORT = 5052
 CLIENT_NAME = (
     "Homebridge Mac"  # name this remote shows on the Chromecast; unchanged so the existing pairing stays as it is
 )
-MAX_OUTAGE_SECONDS = 300  # unreachable this long: exit, so that the service manager restarts the bridge, which looks the Chromecast up again (its IP may have changed)
+# Unreachable this long: exit so the service manager restarts the bridge and looks the Chromecast up again.
+MAX_OUTAGE_SECONDS = 300
 RETRY_SECONDS = 20
 DISCOVERY_TIMEOUT_SECONDS = 8
 PAIRING_TIMEOUT_SECONDS = 20
@@ -79,14 +82,14 @@ ERROR_CODE_REJECTED = "Code refusé."
 loop = (
     asyncio.new_event_loop()
 )  # androidtvremote2 runs on this loop, in a background thread; HTTP requests are served by other threads
-remote = None  # AndroidTVRemote, created once the Chromecast has been found
-state = {"status": STATUS_UNREACHABLE}  # "status", plus "reachable" once androidtvremote2 reports it
-outage_timer = None
-connection_task = None  # connect(), when started by start_connection()
-wake_task = None  # wake_and_power_on() in progress, or the last one
+remote: Any = None  # AndroidTVRemote, created once the Chromecast has been found
+state: dict[str, Any] = {"status": STATUS_UNREACHABLE}  # "status", plus "reachable" once androidtvremote2 reports it
+outage_timer: asyncio.TimerHandle | None = None
+connection_task: asyncio.Task[None] | None = None  # connect(), when started by start_connection()
+wake_task: asyncio.Task[None] | None = None  # wake_and_power_on() in progress, or the last one
 
 
-def find_host():
+def find_host() -> str | None:
     """Return the Chromecast's IP address, looked up by name on the local network (mDNS), or None."""
     casts, browser = pychromecast.discovery.discover_listed_chromecasts(
         friendly_names=[CHROMECAST_NAME], discovery_timeout=DISCOVERY_TIMEOUT_SECONDS
@@ -95,7 +98,7 @@ def find_host():
     return casts[0].host if casts else None
 
 
-def on_availability_changed(available):
+def on_availability_changed(available: bool) -> None:
     """androidtvremote2 callback: track reachability, and exit after MAX_OUTAGE_SECONDS without the Chromecast."""
     global outage_timer
     state.update(reachable=available)
@@ -105,7 +108,7 @@ def on_availability_changed(available):
     outage_timer = None if available else loop.call_later(MAX_OUTAGE_SECONDS, os._exit, 1)
 
 
-async def connect():
+async def connect() -> None:
     """Find the Chromecast and connect, then let androidtvremote2 reconnect on its own.
 
     Without a valid pairing, stop there and wait for POST /association.
@@ -135,17 +138,17 @@ async def connect():
         return
 
 
-def start_connection():
+def start_connection() -> None:
     """Run connect() in the background. Called on the event loop."""
     global connection_task
     connection_task = loop.create_task(connect())
 
 
-def is_connected():
+def is_connected() -> bool:
     return state["status"] == STATUS_OK and state.get("reachable", True)
 
 
-async def wake_and_power_on():
+async def wake_and_power_on() -> None:
     """Wake the sleeping box over the network, connect again, then turn it on if it is not on already.
 
     A new connection, because the retries of the old one are up to 30 s apart and the box only stays awake briefly.
@@ -172,24 +175,24 @@ async def wake_and_power_on():
         print("box woken up", flush=True)
 
 
-def start_wake():
+def start_wake() -> None:
     """Start wake_and_power_on() unless it is already running. Called on the event loop."""
     global wake_task
     if wake_task is None or wake_task.done():
         wake_task = loop.create_task(wake_and_power_on())
 
 
-async def finish_pairing(code):
+async def finish_pairing(code: str) -> None:
     await remote.async_finish_pairing(code)
     await connect()
 
 
-def run_in_loop(coro, timeout=PAIRING_TIMEOUT_SECONDS):
+def run_in_loop(coro: Coroutine[Any, Any, Any], timeout: float = PAIRING_TIMEOUT_SECONDS) -> Any:
     """Run a coroutine on the bridge's event loop from an HTTP thread, and wait for its result."""
     return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout)
 
 
-def read_state():
+def read_state() -> dict[str, Any]:
     """Body of GET /etat."""
     if not is_connected():
         status = STATUS_UNREACHABLE if state["status"] == STATUS_OK else state["status"]
@@ -206,36 +209,40 @@ def read_state():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    def log_message(self, *args: Any) -> None:
         pass  # no line per request: the plugin polls GET /etat every 10 s
 
-    def reply(self, body, status=200):
+    def reply(self, body: dict[str, Any], status: int = 200) -> dict[str, Any]:
         data = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        return body
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if self.path == "/etat":
             self.reply(read_state())
         else:
             self.reply({"ok": False}, 404)
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
-            return self.reply({"ok": False}, 400)
+            self.reply({"ok": False}, 400)
+            return
         if self.path == "/touche":
-            return self.post_key(body)
+            self.post_key(body)
+            return
         if self.path == "/association":
-            return self.post_pairing(body)
+            self.post_pairing(body)
+            return
         self.reply({"ok": False}, 404)
 
-    def post_key(self, body):
-        key = KEYS.get(body.get("touche"))
+    def post_key(self, body: dict[str, Any]) -> dict[str, Any]:
+        key = KEYS.get(str(body.get("touche") or ""))
         if not key:
             return self.reply({"ok": False}, 400)
         if key == KEYS["marche"] and CHROMECAST_MAC and read_state()["etat"] == STATUS_UNREACHABLE:
@@ -249,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"ok": False})
         return self.reply({"ok": read_state()["etat"] == STATUS_OK})
 
-    def post_pairing(self, body):
+    def post_pairing(self, body: dict[str, Any]) -> dict[str, Any]:
         if remote is None:
             return self.reply({"ok": False, "erreur": ERROR_NO_ANSWER})
         try:
@@ -261,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({"ok": True})
 
 
-def main():
+def main() -> None:
     CERT_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=loop.run_forever, daemon=True).start()
     loop.call_soon_threadsafe(start_connection)

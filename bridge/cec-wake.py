@@ -28,7 +28,7 @@ WOL_PORT = 9
 CAST_APP_ID = "CC1AD845"  # Google's Default Media Receiver
 
 
-def wake_tv():
+def wake_tv() -> None:
     casts, browser = pychromecast.get_listed_chromecasts(friendly_names=[CHROMECAST_NAME], timeout=8)
     try:
         if not casts:
@@ -52,12 +52,12 @@ def wake_tv():
         browser.stop_discovery()
 
 
-def main():
+def main() -> None:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     # Bound on all interfaces because macOS refuses this port on 127.0.0.1 without root;
     # hence the filter on the sender below.
     sock.bind(("0.0.0.0", WOL_PORT))
-    last_wake = 0
+    last_wake = 0.0
     while True:
         packet, (sender, _) = sock.recvfrom(1024)
         if sender == "127.0.0.1" and packet == MAGIC_PACKET and time.time() - last_wake > COOLDOWN_SECONDS:
@@ -65,7 +65,7 @@ def main():
             try:
                 with kept_awake(CHROMECAST_MAC):
                     wake_tv()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - the wake loop stays alive across Cast failures
                 print("wake failed:", error, flush=True)
 
 
