@@ -67,12 +67,13 @@ jobs:
         # The bridges' dependencies are replaced by stubs; no network.
         run: python3 -I test/test_bridges.py
 
-      - name: Python bridge (compile, Ruff lint and format)
+      - name: Python bridge (compile, Ruff lint and format, mypy)
         run: |
           python3 -m py_compile bridge/*.py
-          pip install --quiet ruff
+          pip install --quiet ruff mypy
           ruff check bridge test
           ruff format --check bridge test
+          mypy bridge
 
       - name: Promote to production
         # Fast-forward only: GitHub refuses anything else, and the run turns red.
