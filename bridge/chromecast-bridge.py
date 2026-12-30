@@ -4,11 +4,13 @@
 Keeps an Android TV Remote protocol connection open (androidtvremote2) and serves it to the
 plugin over HTTP.
 
-Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth soundbar name]]
+Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth soundbar name [restart hour]]]
 
 The MAC address is for a box that sleeps deeply, unreachable while it is off: it then counts as off, and the
 power key wakes it up over Wake-on-LAN.
 The soundbar name (or its start) turns on the check of soundbar.py at each power on of the box.
+The restart hour (0 to 21) is for a box that shuts itself down after being turned off too many times: night_restart.py
+restarts it before that, from this hour on.
 
 Keep it running as a service (systemd or launchd, see README). It listens on 127.0.0.1:5052 only
 and has no authentication: only the Homebridge plugin talks to it. The pairing certificate and
@@ -39,17 +41,19 @@ from typing import Any
 import pychromecast
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
 from box_shell import BoxShell, BoxUnreachableError
+from night_restart import NightRestarter
 from playback import ADB_SOCKET as PLAYBACK_SOCKET
 from playback import PlaybackRequest, Player
 from soundbar import SoundbarBox, SoundbarKeeper
 from wake_on_lan import kept_awake, magic_packet
 
 CERT_DIR = Path.home() / ".homebridge/chromecast"
-if len(sys.argv) not in (2, 3, 4):
-    sys.exit("usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth soundbar name]]")
+if len(sys.argv) not in (2, 3, 4, 5):
+    sys.exit("usage: chromecast-bridge.py <Chromecast name> [MAC address [Bluetooth soundbar name [restart hour]]]")
 CHROMECAST_NAME = sys.argv[1]
 CHROMECAST_MAC = sys.argv[2] if len(sys.argv) > 2 else None
 SOUNDBAR_NAME = sys.argv[3] if len(sys.argv) > 3 else None
+RESTART_HOUR = int(sys.argv[4]) if len(sys.argv) > 4 else None
 if CHROMECAST_MAC:
     magic_packet(CHROMECAST_MAC)  # a wrong address stops the bridge now, not at the first power key
 PORT = 5052
@@ -129,14 +133,26 @@ def is_box_on() -> bool:
     return is_connected() and bool(remote.is_on)
 
 
+def current_host() -> str | None:
+    return remote.host if remote else find_host()
+
+
 soundbar_keeper = SoundbarKeeper(SOUNDBAR_NAME, is_box_on) if SOUNDBAR_NAME else None
+night_restarter = (
+    None if RESTART_HOUR is None else NightRestarter(CERT_DIR / "times-off", RESTART_HOUR, CHROMECAST_MAC, current_host)
+)
 
 
 def follow_power(is_on: bool) -> None:
-    """Check the soundbar when the box turns on, in a thread: adb calls would block the event loop."""
+    """Count the times the box turns off, and check the soundbar when it turns on.
+
+    The check runs in a thread: adb calls would block the event loop.
+    """
     global was_on, soundbar_thread
-    has_turned_on = is_on and not was_on
+    has_turned_on, has_turned_off = is_on and not was_on, was_on and not is_on
     was_on = is_on
+    if has_turned_off and night_restarter:
+        night_restarter.count_turn_off()
     if not has_turned_on or soundbar_keeper is None or (soundbar_thread and soundbar_thread.is_alive()):
         return
     soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(SoundbarBox(remote.host),), daemon=True)
@@ -372,6 +388,8 @@ def main() -> None:
     CERT_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=loop.run_forever, daemon=True).start()
     loop.call_soon_threadsafe(start_connection)
+    if night_restarter:
+        threading.Thread(target=night_restarter.watch, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

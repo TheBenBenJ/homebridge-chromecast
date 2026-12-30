@@ -131,6 +131,24 @@ adb -L localfilesystem:$HOME/.homebridge/chromecast/adb.sock kill-server
 Android forgets a pairing unused for 7 days, unless `settings put global adb_allowed_connection_time 0` was run in an
 adb shell. Each check prints one `soundbar: ...` line with its outcome.
 
+### Optional: a box that shuts itself down
+
+A Xiaomi box (MiTV-AFMU0, Android 14) counts how many times it was turned off since it started. The 30th time it shuts
+down instead of sleeping: no Wake-on-LAN packet, hence no HomeKit button, turns it on again, only its own remote. Its
+log then says `sys.boot.reason: shutdown,max_str_count_shutdown`.
+
+Give an hour (0 to 21) as last argument, and the bridge counts too, then restarts the box from that hour on, once it was
+turned off 20 times:
+
+```sh
+venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address> "<soundbar name>" 4
+```
+
+It restarts only a box that is off, with its screen kept off, and tries once a night. It needs adb on the box, set up as
+for the soundbar above. Android turns wireless debugging off at each restart: something on the box has to turn it on
+again, such as [airplay-chromecast](https://github.com/TheBenBenJ/airplay-chromecast), otherwise the bridge loses adb.
+Each try prints one `night restart: ...` line.
+
 ### Optional: play a video or a channel
 
 `POST /lancer` turns the box on, then plays a YouTube video or a channel of the TiviMate favourites, found by the start
@@ -229,6 +247,8 @@ repository (`docs/operations.md`).
   it off and sends the power key again; the bridge then wakes the box, reconnects, and presses the wake key
   until it says it is on. The packets go on until then: the box falls asleep again within a second or two, even
   with a key waiting.
+- **The bridge keeps its own count of the times off.** The box gives its count nowhere, and refuses to change its limit
+  without root. A count that is too high only brings the next restart forward.
 - **adb to start an app.** The box's remote service opens links only, and no longer starts an app by its name
   (`market://launch`, removed by Google in 2026). TiviMate 6 declares no link at all, and starts on the last channel or
   on its guide, in the last group used: the bridge reads the screen instead of typing keys blindly. Playback and the
