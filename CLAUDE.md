@@ -5,7 +5,7 @@ Homebridge plugin: a Chromecast with Google TV as a HomeKit television, with its
 ## Engineering Standards (Mandatory)
 
 1. **Small and readable**: `index.js` has named constants at the top and focused functions, no dependency (Node.js standard library only). The bridge is plain Python 3 over the standard library plus `androidtvremote2` and `pychromecast` (pinned in `bridge/requirements.txt`). Keep the Homebridge entry point `module.exports = (api) => api.registerPlatform(...)`.
-2. **100% English technical code**: identifiers, comments, tests, docs and commit messages in English. The French names of the plugin/bridge protocol (`/touche`, `/etat`, `touche`, `allume`, `a_associer`, `injoignable`, `resets_barre`, the key names such as `haut`, `marche`, `muet`) and the `nom` config key are a contract between `index.js` and `bridge/chromecast-bridge.py`: change them only together, in one commit.
+2. **100% English technical code**: identifiers, comments, tests, docs and commit messages in English. The French names of the plugin/bridge protocol (`/touche`, `/etat`, `/lancer`, `touche`, `chaine`, `allume`, `a_associer`, `injoignable`, `resets_barre`, the key names such as `haut`, `marche`, `muet`) and the `nom` config key are a contract between `index.js` and `bridge/chromecast-bridge.py`: change them only together, in one commit.
 3. **Offline tests required**: every rule or bug fix comes with a test in `test/plugin.test.js` (fake HomeKit, fake bridge through `fetch`, mock clock; no network, no Chromecast, no pairing). The plugin starts a polling interval it never clears: tests always run on a mock clock.
 4. **Required checks before every commit**:
    ```sh
