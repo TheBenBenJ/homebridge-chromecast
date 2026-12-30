@@ -4,9 +4,11 @@
 import asyncio
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -15,6 +17,7 @@ BOX_MAC = "02:00:00:00:00:01"
 TV_MAC = "020000000002"
 sys.path.insert(0, str(BRIDGE))
 import box_shell  # noqa: E402
+import night_restart  # noqa: E402
 import playback  # noqa: E402
 import soundbar  # noqa: E402
 import wake_on_lan  # noqa: E402
@@ -309,6 +312,91 @@ class SoundbarTriggerTest(unittest.TestCase):
     def test_the_requests_are_published_even_while_the_box_sleeps(self):
         self.bridge.soundbar_keeper.resets_requested = 3
         self.assertEqual(self.bridge.read_state(), {"etat": "injoignable", "allume": False, "resets_barre": 3})
+
+
+class NightRestartTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.count_file = Path(folder.name) / "times-off"
+        self.restarter = night_restart.NightRestarter(self.count_file, 4, BOX_MAC, lambda: "192.0.2.2")
+        self.time = 0.0
+
+    def check(
+        self, *, day: int = 1, hour: int = 4, power: str = "mWakefulness=Asleep", uptimes=(900.0, 12.0)
+    ) -> mock.Mock:
+        """One check against a box that gives these uptimes in turn; return its shell."""
+        readings = iter(uptimes)
+
+        def shell(command: str) -> str:
+            if command == night_restart.RESTART:
+                raise box_shell.ADB_ERRORS[1]("the connection died")
+            return power if command == "dumpsys power" else f"{next(readings, uptimes[-1])} 0.0"
+
+        def sleep(seconds: float) -> None:
+            self.time += seconds
+
+        clock = mock.Mock(monotonic=lambda: self.time, sleep=sleep)
+        box = mock.Mock(shell=mock.Mock(side_effect=shell))
+        with (
+            mock.patch.object(night_restart, "BoxShell", return_value=box),
+            mock.patch.object(night_restart, "wait_for_adb"),
+            mock.patch.object(night_restart, "kept_awake", mock.MagicMock()),
+            mock.patch.object(night_restart, "time", clock),
+        ):
+            self.restarter.check(datetime(2026, 1, day, hour, 30))
+        return box
+
+    def is_restarted(self, box: mock.Mock) -> bool:
+        return mock.call(night_restart.RESTART) in box.shell.call_args_list
+
+    def turn_off(self, times: int) -> None:
+        for _ in range(times):
+            self.restarter.count_turn_off()
+
+    def test_a_box_is_restarted_before_its_own_limit(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS - 1)
+        self.assertFalse(self.is_restarted(self.check()))
+        self.turn_off(1)
+        self.assertTrue(self.is_restarted(self.check()))
+        self.assertEqual(self.restarter.count(), 0)
+        self.assertLess(night_restart.MAX_TURN_OFFS, 30)
+
+    def test_only_at_night(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        for hour, expected in ((3, False), (7, False), (22, False), (6, True)):
+            self.assertEqual(self.is_restarted(self.check(hour=hour)), expected, hour)
+
+    def test_a_box_that_is_on_is_left_alone_until_the_next_night(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.assertFalse(self.is_restarted(self.check(power="mWakefulness=Awake")))
+        self.assertFalse(self.is_restarted(self.check(hour=5)))
+        self.assertTrue(self.is_restarted(self.check(day=2)))
+
+    def test_the_count_is_kept_when_the_restart_is_not_seen(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.check(uptimes=(900.0, 960.0))
+        self.assertEqual(self.restarter.count(), night_restart.MAX_TURN_OFFS)
+
+    def test_the_count_survives_the_bridge_and_a_damaged_file(self):
+        self.turn_off(3)
+        again = night_restart.NightRestarter(self.count_file, 4, None, lambda: None)
+        self.assertEqual(again.count(), 3)
+        self.count_file.write_text("", encoding="ascii")
+        self.assertEqual(again.count(), 0)
+
+    def test_the_bridge_counts_each_time_off_once(self):
+        bridge = load("chromecast-bridge.py", "Box", BOX_MAC, "", "4")
+        self.addCleanup(bridge.loop.close)
+        bridge.night_restarter = self.restarter
+        for is_on in (False, True, True, False, False, True, False):
+            bridge.follow_power(is_on)
+        self.assertEqual(self.restarter.count(), 2)
+
+    def test_without_an_hour_nothing_is_restarted(self):
+        bridge = load("chromecast-bridge.py", "Box", BOX_MAC, SOUNDBAR)
+        self.addCleanup(bridge.loop.close)
+        self.assertIsNone(bridge.night_restarter)
 
 
 def node(*children: str, text: str = "", focused: bool = False) -> str:
