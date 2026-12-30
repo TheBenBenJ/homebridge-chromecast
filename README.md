@@ -131,6 +131,19 @@ adb -L localfilesystem:$HOME/.homebridge/chromecast/adb.sock kill-server
 Android forgets a pairing unused for 7 days, unless `settings put global adb_allowed_connection_time 0` was run in an
 adb shell. Each check prints one `soundbar: ...` line with its outcome.
 
+### Optional: play a video or a channel
+
+`POST /lancer` turns the box on, then plays a YouTube video or a channel of the TiviMate favourites, found by the start
+of its name among the first lines of the favourites. A homebridge-dummy switch can run it, hence a HomeKit scene:
+
+```sh
+curl -X POST 127.0.0.1:5052/lancer -d '{"video": "<id, 11 characters>"}'
+curl -X POST 127.0.0.1:5052/lancer -d '{"chaine": "<channel name>"}'
+```
+
+It needs adb on the box, set up as for the soundbar above. The channel takes about 30 s: TiviMate accepts no link, so
+the bridge starts it afresh and reads its screen to find its way. Each launch prints one `playback: ...` line.
+
 ### Running as services
 
 Both scripts must run permanently and be restarted when they exit: the bridge exits on purpose
@@ -212,6 +225,10 @@ repository (`docs/operations.md`).
 - **A sleeping box counts as off.** With its MAC address configured, unreachable means asleep, so the plugin shows
   it off and sends the power key again; the bridge then wakes the box, reconnects, and only presses power if it is
   still off. The packets are repeated because the box falls asleep again within seconds.
+- **adb to start an app.** The box's remote service opens links only, and no longer starts an app by its name
+  (`market://launch`, removed by Google in 2026). TiviMate 6 declares no link at all, and starts on the last channel or
+  on its guide, in the last group used: the bridge reads the screen instead of typing keys blindly. Playback and the
+  soundbar check run at the same time after a wake-up, so each has its own adb server.
 - **Relative volume, and Info opens Home.** The protocol has volume up, down and mute keys but
   no absolute volume, hence relative control (the iPhone volume buttons while the remote is
   open). HomeKit defines no Home key, so Info (and Exit) open the Google TV home screen.
@@ -237,12 +254,13 @@ repository (`docs/operations.md`).
 
 ## Bridge HTTP API
 
-The plugin is the only client. Names are French and part of the contract (see above).
+The plugin is the main client; `POST /lancer` is for a command of the Homebridge host. Names are French and part of the contract (see above).
 
 | Request | Body | Answer |
 | --- | --- | --- |
 | `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable; with `"allume": false` when the MAC address is configured: asleep). With a soundbar, plus `"resets_barre"`: the power cycles requested since the bridge started |
 | `POST /touche` | `{"touche": "<key>"}` | `{"ok": true}` when sent and connected; 400 for an unknown key |
+| `POST /lancer` | `{"video": "<YouTube id>"}` or `{"chaine": "<start of a TiviMate favourite's name>"}` | `{"ok": true}` when the launch starts, `{"ok": false}` when another one is in progress; 400 for an invalid body |
 | `POST /association` | `{}` shows a code; `{"code": "ABC123"}` completes the pairing | `{"ok": true}`, or `{"ok": false, "erreur": "<message>"}` |
 
 Keys: `haut`, `bas`, `gauche`, `droite` (arrows), `ok`, `retour` (back), `accueil` (home),

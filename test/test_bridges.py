@@ -14,6 +14,8 @@ BRIDGE = Path(__file__).resolve().parent.parent / "bridge"
 BOX_MAC = "02:00:00:00:00:01"
 TV_MAC = "020000000002"
 sys.path.insert(0, str(BRIDGE))
+import box_shell  # noqa: E402
+import playback  # noqa: E402
 import soundbar  # noqa: E402
 import wake_on_lan  # noqa: E402
 
@@ -186,9 +188,10 @@ class SoundbarTest(unittest.TestCase):
     def setUp(self):
         self.clock = [1000.0]
         fake_time = mock.Mock(monotonic=lambda: self.clock[0], sleep=self.advance)
-        patcher = mock.patch.object(soundbar, "time", fake_time)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for module in (soundbar, box_shell):
+            patcher = mock.patch.object(module, "time", fake_time)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.is_on = True
         self.keeper = soundbar.SoundbarKeeper(SOUNDBAR, lambda: self.is_on)
 
@@ -242,11 +245,11 @@ class SoundbarTest(unittest.TestCase):
 
     def test_the_port_of_the_right_box_is_used(self):
         rows = "\n".join(
-            f"=;eth0;IPv4;adb-{host};{soundbar.ADB_SERVICE};local;Android.local;{host};{port};" + '"v=1"'
+            f"=;eth0;IPv4;adb-{host};{box_shell.ADB_SERVICE};local;Android.local;{host};{port};" + '"v=1"'
             for host, port in (("192.0.2.1", 1111), ("192.0.2.2", 2222))
         )
-        with mock.patch.object(soundbar, "run", side_effect=[rows, "", "connected to 192.0.2.2:2222"]) as run:
-            self.assertTrue(soundbar.BoxShell("192.0.2.2").connect())
+        with mock.patch.object(box_shell, "run", side_effect=[rows, "", "connected to 192.0.2.2:2222"]) as run:
+            self.assertTrue(box_shell.BoxShell("192.0.2.2").connect())
         self.assertEqual(run.call_args.args[-2:], ("connect", "192.0.2.2:2222"))
 
 
@@ -273,6 +276,162 @@ class SoundbarTriggerTest(unittest.TestCase):
     def test_the_requests_are_published_even_while_the_box_sleeps(self):
         self.bridge.soundbar_keeper.resets_requested = 3
         self.assertEqual(self.bridge.read_state(), {"etat": "injoignable", "allume": False, "resets_barre": 3})
+
+
+def node(*children: str, text: str = "", focused: bool = False) -> str:
+    return f'<node text="{text}" focused="{str(focused).lower()}">{"".join(children)}</node>'
+
+
+def window(*nodes: str) -> str:
+    return f"<?xml version='1.0'?><hierarchy>{''.join(nodes)}</hierarchy>"
+
+
+class FakeTiviMate:
+    """TiviMate as seen on the box: full screen > guide > groups > side menu, and a remembered group."""
+
+    def __init__(self, view: str, favourites: tuple[str, ...] = ("NEWS 24 FHD", "SPORT 1"), playing: str = "MOVIES"):
+        self.first_view = self.view = view
+        self.groups = {"Favoris": favourites, "OTHER": ("SPORT 1", "MOVIES", "NEWS 24 SD")}
+        self.group, self.row, self.playing = "OTHER", 0, playing
+        self.starts = 0
+
+    def connect(self) -> bool:
+        return True
+
+    def shell(self, command: str) -> str:
+        if command.startswith("am start"):
+            self.starts += 1
+            self.view = self.first_view if self.starts == 1 else "full"
+            return "Starting: Intent {}"
+        if command.startswith("uiautomator"):
+            return self.dump()
+        for part in command.split("; "):
+            if part.startswith("input keyevent "):
+                self.press(part.removeprefix("input keyevent "))
+        return ""
+
+    def press(self, key: str) -> None:
+        channels = self.groups[self.group]
+        match self.view, key:
+            case (("full" | "guide" | "groups"), "BACK"):
+                self.view = {"full": "guide", "guide": "groups", "groups": "menu"}[self.view]
+            case "groups", "MOVE_HOME":
+                self.group, self.row = "Favoris", 0
+            case "groups", "DPAD_RIGHT":
+                self.view = "guide"
+            case "guide", "DPAD_CENTER":
+                self.view = "full" if self.playing == channels[self.row] else "guide"
+                self.playing = channels[self.row]
+            case "full", "DPAD_CENTER":
+                self.view = "panel"  # over the picture, until "back"
+            case "guide", digit if digit.isdigit():
+                self.row = int(digit) - 1
+
+    def dump(self) -> str:
+        if self.view == "full":
+            return window(node(focused=True))
+        if self.view == "menu":
+            return window(node(node(text="TV"), focused=True))
+        channels = enumerate(self.groups[self.group])
+        rows = [
+            node(node(text=str(i + 1)), node(text=name), focused=self.view == "guide" and i == self.row)
+            for i, name in channels
+        ]
+        return window(node(node(text=self.group), node(text="31"), focused=self.view == "groups"), *rows)
+
+
+class PlaybackTest(unittest.TestCase):
+    def play(self, box: object, **request: str) -> str:
+        with mock.patch.object(playback, "time"), mock.patch("builtins.print") as printed:
+            playback.Player(box).play(playback.PlaybackRequest(**request))
+        return printed.call_args.args[0]
+
+    def test_the_channel_plays_full_screen_from_any_first_screen(self):
+        for view in ("full", "guide", "groups", "menu"):
+            for playing in ("MOVIES", "NEWS 24 FHD"):
+                with self.subTest(view=view, playing=playing):
+                    box = FakeTiviMate(view, playing=playing)
+                    self.assertIn("started", self.play(box, channel="news 24"))
+                    self.assertEqual((box.view, box.playing), ("full", "NEWS 24 FHD"))
+
+    def test_the_channel_is_found_by_name_after_the_favourites_were_reordered(self):
+        box = FakeTiviMate("full", favourites=("SPORT 1", "MOVIES", "NEWS 24 FHD"))
+        self.play(box, channel="NEWS 24")
+        self.assertEqual((box.view, box.playing), ("full", "NEWS 24 FHD"))
+
+    def test_a_missing_channel_is_reported_and_nothing_else_plays(self):
+        box = FakeTiviMate("full", favourites=("SPORT 1",))
+        self.assertIn("failed: channel not found", self.play(box, channel="NEWS 24"))
+        self.assertEqual(box.playing, "MOVIES")
+
+    def test_a_video_opens_in_youtube(self):
+        box = mock.Mock(shell=mock.Mock(return_value="Starting: Intent {}"))
+        self.assertIn("started", self.play(box, video="abcdefghijk"))
+        self.assertIn("watch?v=abcdefghijk' com.google.android.youtube.tv", box.shell.call_args.args[0])
+        box.shell.return_value = "Error: Activity not started"
+        self.assertIn("failed", self.play(box, video="abcdefghijk"))
+
+    def test_only_valid_requests_are_accepted(self):
+        read = playback.PlaybackRequest.from_body
+        self.assertEqual(read({"video": "abc-ef_hijk"}).video, "abc-ef_hijk")
+        self.assertEqual(read({"chaine": " NEWS 24 "}).channel, "NEWS 24")
+        both = {"video": "abcdefghijk", "chaine": "NEWS"}
+        for body in (
+            {},
+            [],
+            both,
+            {"video": "abcdefghijk'; reboot"},
+            {"video": 5},
+            {"chaine": " "},
+            {"chaine": "x" * 61},
+        ):
+            self.assertIsNone(read(body), body)
+
+
+class PlaybackTriggerTest(unittest.TestCase):
+    def setUp(self):
+        self.bridge = load("chromecast-bridge.py", "Box", BOX_MAC)
+        self.addCleanup(self.bridge.loop.close)
+        self.bridge.remote = mock.Mock(is_on=True, host="192.0.2.2")
+
+    def connected(self, is_on: bool) -> None:
+        self.bridge.remote.is_on = is_on
+        self.bridge.state.update(status=self.bridge.STATUS_OK, reachable=True)
+
+    def test_a_box_that_is_on_is_left_as_it_is_and_a_dimmed_one_is_woken(self):
+        for is_on, keys in ((True, []), (False, [mock.call("WAKEUP")])):
+            self.connected(is_on)
+            self.bridge.loop.run_until_complete(self.bridge.turn_on())
+            self.assertEqual(self.bridge.remote.send_key_command.call_args_list, keys)
+
+    def test_a_sleeping_box_is_woken_first(self):
+        async def wake():
+            self.connected(True)
+
+        with mock.patch.object(self.bridge, "wake_and_power_on", wake):
+            self.bridge.loop.run_until_complete(self.bridge.turn_on())
+        self.assertTrue(self.bridge.is_connected())
+
+    def test_a_box_that_stays_silent_is_an_error(self):
+        async def wake():
+            pass
+
+        with (
+            mock.patch.object(self.bridge, "wake_and_power_on", wake),
+            self.assertRaises(self.bridge.BoxUnreachableError),
+        ):
+            self.bridge.loop.run_until_complete(self.bridge.turn_on())
+
+    def test_one_launch_at_a_time(self):
+        handler = mock.Mock(reply=lambda body, status=200: (body, status))
+        self.bridge.threading = mock.Mock()
+        thread = self.bridge.threading.Thread.return_value
+        post = self.bridge.Handler.post_playback
+        self.assertEqual(post(handler, {"chaine": "NEWS"}), ({"ok": True}, 200))
+        thread.is_alive.return_value = True
+        self.assertEqual(post(handler, {"chaine": "NEWS"}), ({"ok": False}, 200))
+        self.assertEqual(post(handler, {"video": "x"}), ({"ok": False}, 400))
+        thread.start.assert_called_once_with()
 
 
 if __name__ == "__main__":

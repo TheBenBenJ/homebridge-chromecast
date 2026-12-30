@@ -20,6 +20,8 @@ GET  /etat         {"etat": "ok" | "a_associer" | "injoignable", "allume", "app"
                    With a MAC address, "injoignable" comes with "allume": false.
                    With a soundbar, always "resets_barre": the power cycles requested since the bridge started.
 POST /touche       {"touche"}: one key name from KEYS
+POST /lancer       {"video": YouTube id} or {"chaine": start of the name of a TiviMate favourite}: turns the box on,
+                   then plays it, over adb (playback.py). Answers at once; the outcome is printed.
 POST /association  {} shows a code on the Chromecast screen, {"code"} completes the pairing
 """
 
@@ -35,7 +37,10 @@ from typing import Any
 
 import pychromecast
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
-from soundbar import BoxShell, SoundbarKeeper
+from box_shell import BoxShell, BoxUnreachableError
+from playback import ADB_SOCKET as PLAYBACK_SOCKET
+from playback import PlaybackRequest, Player
+from soundbar import SoundbarBox, SoundbarKeeper
 from wake_on_lan import kept_awake, magic_packet
 
 CERT_DIR = Path.home() / ".homebridge/chromecast"
@@ -56,6 +61,7 @@ RETRY_SECONDS = 5  # a box that wakes up is found soon enough for its soundbar
 DISCOVERY_TIMEOUT_SECONDS = 8
 PAIRING_TIMEOUT_SECONDS = 20
 WAKE_TIMEOUT_SECONDS = 40
+TURN_ON_TIMEOUT_SECONDS = WAKE_TIMEOUT_SECONDS + 10
 POWER_STATE_TIMEOUT_SECONDS = 3  # the box announces its power state just after the connection
 
 # Statuses reported by GET /etat (contract values).
@@ -93,6 +99,7 @@ connection_task: asyncio.Task[None] | None = None  # connect(), when started by 
 wake_task: asyncio.Task[None] | None = None  # wake_and_power_on() in progress, or the last one
 was_on = False  # last power state seen, to act on the change only
 soundbar_thread: threading.Thread | None = None  # soundbar check in progress, or the last one
+playback_thread: threading.Thread | None = None  # launch in progress, or the last one
 
 
 def find_host() -> str | None:
@@ -129,7 +136,7 @@ def follow_power(is_on: bool) -> None:
     was_on = is_on
     if not has_turned_on or soundbar_keeper is None or (soundbar_thread and soundbar_thread.is_alive()):
         return
-    soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(BoxShell(remote.host),), daemon=True)
+    soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(SoundbarBox(remote.host),), daemon=True)
     soundbar_thread.start()
 
 
@@ -208,6 +215,40 @@ def start_wake() -> None:
         wake_task = loop.create_task(wake_and_power_on())
 
 
+async def turn_on() -> None:
+    """Turn the box on, whether it sleeps or not; nothing if it is on already."""
+    if is_connected():
+        if not remote.is_on:
+            remote.send_key_command("WAKEUP")  # not the power key, a toggle: a HomeKit scene may press it as well
+        return
+    if CHROMECAST_MAC:
+        start_wake()
+        if wake_task:
+            await wake_task
+    if not is_connected():
+        raise BoxUnreachableError("the box does not answer")
+
+
+def play(request: PlaybackRequest) -> None:
+    """Turn the box on, then play. Runs in its own thread: both take many seconds."""
+    try:
+        run_in_loop(turn_on(), TURN_ON_TIMEOUT_SECONDS)
+    except (BoxUnreachableError, ConnectionClosed, TimeoutError) as error:
+        print("playback: failed:", error or "the box did not turn on", flush=True)
+        return
+    Player(BoxShell(remote.host, PLAYBACK_SOCKET)).play(request)
+
+
+def start_playback(request: PlaybackRequest) -> bool:
+    """False when a launch is already in progress: two at once would mix their keys."""
+    global playback_thread
+    if playback_thread and playback_thread.is_alive():
+        return False
+    playback_thread = threading.Thread(target=play, args=(request,), daemon=True)
+    playback_thread.start()
+    return True
+
+
 async def finish_pairing(code: str) -> None:
     await remote.async_finish_pairing(code)
     await connect()
@@ -267,6 +308,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/touche":
             self.post_key(body)
             return
+        if self.path == "/lancer":
+            self.post_playback(body)
+            return
         if self.path == "/association":
             self.post_pairing(body)
             return
@@ -286,6 +330,12 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionClosed, RuntimeError:
             return self.reply({"ok": False})
         return self.reply({"ok": read_state()["etat"] == STATUS_OK})
+
+    def post_playback(self, body: Any) -> dict[str, Any]:
+        request = PlaybackRequest.from_body(body)
+        if not request:
+            return self.reply({"ok": False}, 400)
+        return self.reply({"ok": start_playback(request)})
 
     def post_pairing(self, body: dict[str, Any]) -> dict[str, Any]:
         if remote is None:
