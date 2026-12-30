@@ -343,8 +343,10 @@ class FakeTiviMate:
 class FakeYouTube:
     """A box whose home screen comes back over the first launches."""
 
-    def __init__(self, home_returns: int):
+    def __init__(self, home_returns: int, has_music: bool = True):
         self.home_returns, self.launches = home_returns, []
+        self.has_music = has_music
+        self.on_launch = lambda: None
 
     def connect(self) -> bool:
         return True
@@ -352,6 +354,9 @@ class FakeYouTube:
     def shell(self, command: str) -> str:
         if command.startswith("am start"):
             self.launches.append(command)
+            self.on_launch()
+            if "tvmusic" in command and not self.has_music:
+                return "Error: Activity not started"
             return "Starting: Intent {}"
         if command == playback.READ_FOREGROUND:
             return "tv.launcherx" if len(self.launches) <= self.home_returns else playback.YOUTUBE_PACKAGE
@@ -395,6 +400,26 @@ class PlaybackTest(unittest.TestCase):
         self.assertEqual(len(box.launches), 2)
         self.assertIn("failed", self.play(FakeYouTube(home_returns=99), video="abcdefghijk"))
 
+    def timed(self, box: FakeYouTube) -> list[float]:
+        """Play a video 20 s from now; the times of the launches."""
+        now, launched_at = [100.0], []
+        fake_time = mock.Mock(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        box.on_launch = lambda: launched_at.append(now[0])
+        with mock.patch.object(playback, "time", fake_time), mock.patch("builtins.print"):
+            playback.Player(box).play(playback.PlaybackRequest.from_body({"video": "abcdefghijk", "delai": 20}))
+        return launched_at
+
+    def test_a_timed_video_waits_with_youtube_open(self):
+        for home_returns in (1, 2):  # YouTube Music counts as the first launch
+            box = FakeYouTube(home_returns=home_returns)
+            self.assertEqual(self.timed(box)[-1], 120)
+            kinds = ["music" if "tvmusic" in line else "VIEW" in line for line in box.launches]
+            self.assertEqual(kinds, ["music", *[False] * home_returns, True])
+
+    def test_a_box_without_youtube_music_still_plays_on_time(self):
+        box = FakeYouTube(home_returns=0, has_music=False)
+        self.assertEqual(self.timed(box)[-1], 120)
+
     def test_a_refused_video_is_reported(self):
         box = mock.Mock(shell=mock.Mock(return_value="Error: Activity not started"))
         self.assertIn("failed: app not started", self.play(box, video="abcdefghijk"))
@@ -404,6 +429,9 @@ class PlaybackTest(unittest.TestCase):
         self.assertEqual(read({"video": "abc-ef_hijk"}).video, "abc-ef_hijk")
         self.assertEqual(read({"chaine": " NEWS 24 "}).channel, "NEWS 24")
         both = {"video": "abcdefghijk", "chaine": "NEWS"}
+        for delay in (-1, 61, True, "5"):
+            self.assertIsNone(read({"video": "abcdefghijk", "delai": delay}), delay)
+        self.assertIsNone(read({"chaine": "NEWS", "delai": 5}))
         for body in (
             {},
             [],
