@@ -141,6 +141,9 @@ curl -X POST 127.0.0.1:5052/lancer -d '{"video": "<id, 11 characters>"}'
 curl -X POST 127.0.0.1:5052/lancer -d '{"chaine": "<channel name>"}'
 ```
 
+With `"delai": <seconds>` (60 at most), YouTube Music then YouTube open at once and the video starts when the delay is over: it then
+follows its link by about 1 s, which makes it possible to start another TV at the same time.
+
 It needs adb on the box, set up as for the soundbar above. The channel takes about 30 s: TiviMate accepts no link, so
 the bridge starts it afresh and reads its screen to find its way. Each launch prints one `playback: ...` line.
 
@@ -260,7 +263,7 @@ The plugin is the main client; `POST /lancer` is for a command of the Homebridge
 | --- | --- | --- |
 | `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable; with `"allume": false` when the MAC address is configured: asleep). With a soundbar, plus `"resets_barre"`: the power cycles requested since the bridge started |
 | `POST /touche` | `{"touche": "<key>"}` | `{"ok": true}` when sent and connected; 400 for an unknown key |
-| `POST /lancer` | `{"video": "<YouTube id>"}` or `{"chaine": "<start of a TiviMate favourite's name>"}` | `{"ok": true}` when the launch starts, `{"ok": false}` when another one is in progress; 400 for an invalid body |
+| `POST /lancer` | `{"video": "<YouTube id>"}` (and `"delai"`, in seconds) or `{"chaine": "<start of a TiviMate favourite's name>"}` | `{"ok": true}` when the launch starts, `{"ok": false}` when another one is in progress; 400 for an invalid body |
 | `POST /association` | `{}` shows a code; `{"code": "ABC123"}` completes the pairing | `{"ok": true}`, or `{"ok": false, "erreur": "<message>"}` |
 
 Keys: `haut`, `bas`, `gauche`, `droite` (arrows), `ok`, `retour` (back), `accueil` (home),

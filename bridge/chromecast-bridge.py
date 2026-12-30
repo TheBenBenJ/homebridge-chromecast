@@ -22,6 +22,7 @@ GET  /etat         {"etat": "ok" | "a_associer" | "injoignable", "allume", "app"
 POST /touche       {"touche"}: one key name from KEYS
 POST /lancer       {"video": YouTube id} or {"chaine": start of the name of a TiviMate favourite}: turns the box on,
                    then plays it, over adb (playback.py). Answers at once; the outcome is printed.
+                   With a video, "delai": seconds before it starts, YouTube being opened meanwhile.
 POST /association  {} shows a code on the Chromecast screen, {"code"} completes the pairing
 """
 

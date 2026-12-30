@@ -19,13 +19,17 @@ from box_shell import ADB_ERRORS, BoxShell, BoxUnreachableError, wait_for_adb
 ADB_SOCKET = Path.home() / ".homebridge/chromecast/adb-playback.sock"  # not the soundbar check's, which runs meanwhile
 
 YOUTUBE_PACKAGE = "com.google.android.youtube.tv"
+YOUTUBE_MUSIC_PACKAGE = "com.google.android.youtube.tvmusic"
+OPEN_APP = "-a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER"
 TIVIMATE_ACTIVITY = "ar.tvplayer.tv/.ui.MainActivity"
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_NAME_MAX_CHARS = 60
+MAX_DELAY_SECONDS = 60
 
 APP_START_SECONDS = 5
+MUSIC_SECONDS = 5
 HOME_RETURN_SECONDS = 6  # the home screen came back 3 s after the launch
-VIDEO_ATTEMPTS = 3
+YOUTUBE_ATTEMPTS = 3
 KEY_SECONDS = 0.5
 PREVIEW_SECONDS = 2
 READ_ATTEMPTS = 4  # the screen cannot be read while it is animated
@@ -67,15 +71,18 @@ class PlaybackRequest:
 
     video: str | None = None  # YouTube video id
     channel: str | None = None  # start of a channel's name among the TiviMate favourites
+    start_at: float | None = None  # time.monotonic() at which the video starts, to start with another TV
 
     @classmethod
     def from_body(cls, body: Any) -> PlaybackRequest | None:
         """Read the body of POST /lancer; None if it is not valid. The values end up in a shell command of the box."""
-        if not isinstance(body, dict) or len(body) != 1:
+        if not isinstance(body, dict) or set(body) not in ({"video"}, {"video", "delai"}, {"chaine"}):
             return None
-        video, channel = body.get("video"), body.get("chaine")
+        video, channel, delay = body.get("video"), body.get("chaine"), body.get("delai")
+        if delay is not None and not (type(delay) in (int, float) and 0 <= delay <= MAX_DELAY_SECONDS):
+            return None
         if isinstance(video, str) and VIDEO_ID.fullmatch(video):
-            return cls(video=video)
+            return cls(video=video, start_at=None if delay is None else time.monotonic() + delay)
         if isinstance(channel, str) and 0 < len(channel.strip()) <= CHANNEL_NAME_MAX_CHARS:
             return cls(channel=channel.strip())
         return None
@@ -148,6 +155,7 @@ class Player:
             wait_for_adb(self.box)
             self.press("WAKEUP")  # without effect on a box that is on, unlike the power key
             if request.video:
+                self.prepare_youtube(request.start_at)
                 self.open_video(request.video)
             elif request.channel:
                 self.open_channel(request.channel)
@@ -164,14 +172,32 @@ class Player:
         if "Starting:" not in output or "Error" in output:
             raise PlaybackError(f"app not started: {output.strip()[-200:]}")
 
+    def prepare_youtube(self, start_at: float | None) -> None:
+        """With a start time, open YouTube Music, then YouTube, ahead of the video.
+
+        YouTube Music gets the box and its sound ready. YouTube must follow: from its own home a video starts 1 s after
+        its link, but 4 to 6 s straight after YouTube Music.
+        """
+        if start_at is None:
+            return
+        try:
+            self.start(f"{OPEN_APP} {YOUTUBE_MUSIC_PACKAGE}")
+            time.sleep(MUSIC_SECONDS)
+        except PlaybackError as error:
+            print("playback: without YouTube Music:", error, flush=True)
+        self.open_youtube(OPEN_APP)
+        time.sleep(max(0.0, start_at - time.monotonic()))
+
     def open_video(self, video: str) -> None:
-        """Open the link, again if needed: the home screen may come back over an app a few seconds after a wake-up.
+        self.open_youtube(f"-a android.intent.action.VIEW -d 'https://www.youtube.com/watch?v={video}'")
+
+    def open_youtube(self, intent: str) -> None:
+        """Open it, again if needed: the home screen may come back over an app a few seconds after a wake-up.
 
         YouTube is not closed first: that shows the home screen for a moment, which then comes back for the same reason.
         """
-        link = f"https://www.youtube.com/watch?v={video}"
-        for _ in range(VIDEO_ATTEMPTS):
-            self.start(f"-a android.intent.action.VIEW -d '{link}' {YOUTUBE_PACKAGE}")
+        for _ in range(YOUTUBE_ATTEMPTS):
+            self.start(f"{intent} {YOUTUBE_PACKAGE}")
             time.sleep(HOME_RETURN_SECONDS)
             if YOUTUBE_PACKAGE in self.box.shell(READ_FOREGROUND):
                 return
