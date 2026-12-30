@@ -105,6 +105,32 @@ venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC 
 venv/bin/python bridge/cec-wake.py <TV MAC address> "<Chromecast name>" <Chromecast MAC address>
 ```
 
+### Optional: bring a Bluetooth soundbar back
+
+Some boxes do not always reconnect to their Bluetooth soundbar when they wake up. With the start of its Bluetooth
+name as last argument, the bridge checks it at each power on of the box:
+
+```sh
+venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address> "<soundbar name>"
+```
+
+1. The box gets 10 s to connect by itself.
+2. Its Bluetooth is restarted, which makes Android call its last audio device (the box's remote drops for a moment).
+3. Still silent: one power cycle is requested, at most one every 10 minutes. The plugin logs
+   `Soundbar power cycle requested`; a homebridge-dummy switch with a `LOG` condition on that line can then drive a
+   smart plug, through a HomeKit automation.
+
+It needs `adb` and `avahi-browse` on the host, and wireless debugging on the box, paired once with the account that
+runs the bridge (developer options, pair with a code):
+
+```sh
+adb -L localfilesystem:$HOME/.homebridge/chromecast/adb.sock pair <address>:<pairing port> <code>
+adb -L localfilesystem:$HOME/.homebridge/chromecast/adb.sock kill-server
+```
+
+Android forgets a pairing unused for 7 days, unless `settings put global adb_allowed_connection_time 0` was run in an
+adb shell. Each check prints one `soundbar: ...` line with its outcome.
+
 ### Running as services
 
 Both scripts must run permanently and be restarted when they exit: the bridge exits on purpose
@@ -157,6 +183,8 @@ repository (`docs/operations.md`).
   anyone reaching it could send keys or pair another remote.
 - `cert.pem` and `key.pem` in `~/.homebridge/chromecast` are this remote's credentials for the
   Chromecast. Keep them out of any repository.
+- The adb pairing key (`~/.android/adbkey`) gives a shell on the box. The adb server of the soundbar check listens on
+  a socket in a private folder, never on a TCP port that other local accounts could reach.
 - The wake script listens on UDP port 9 on all interfaces (see the design decisions below), but
   only acts on a wake packet for the configured MAC address sent from 127.0.0.1.
 - The repository holds no address, MAC address or device name: they are passed as arguments or
@@ -213,7 +241,7 @@ The plugin is the only client. Names are French and part of the contract (see ab
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable; with `"allume": false` when the MAC address is configured: asleep) |
+| `GET /etat` | | `{"etat": "ok", "allume", "app", "volume", "muet"}`, or `{"etat": "a_associer"}` (pairing needed), or `{"etat": "injoignable"}` (unreachable; with `"allume": false` when the MAC address is configured: asleep). With a soundbar, plus `"resets_barre"`: the power cycles requested since the bridge started |
 | `POST /touche` | `{"touche": "<key>"}` | `{"ok": true}` when sent and connected; 400 for an unknown key |
 | `POST /association` | `{}` shows a code; `{"code": "ABC123"}` completes the pairing | `{"ok": true}`, or `{"ok": false, "erreur": "<message>"}` |
 

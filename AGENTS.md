@@ -10,6 +10,7 @@ Quick reference for coding agents working in this repository. Rules: [`CLAUDE.md
 | `bridge/chromecast-bridge.py` | Local HTTP bridge (`/touche`, `/etat`, pairing) holding the Android TV Remote connection. |
 | `bridge/cec-wake.py` | HDMI-CEC wake-up helper. |
 | `bridge/wake_on_lan.py` | Keeps a deeply sleeping box awake with repeated Wake-on-LAN packets, for both scripts. |
+| `bridge/soundbar.py` | Brings the box's Bluetooth soundbar back at power on, over adb; asks the plugin for a power cycle as last resort. |
 | `bridge/requirements.txt` | Pinned Python dependencies of the bridge. |
 | `config.schema.json` | Settings shown in the Homebridge UI. |
 | `test/plugin.test.js` | Offline tests (`node --test`): fake HomeKit, fake bridge, mock clock. |

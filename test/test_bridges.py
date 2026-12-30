@@ -14,6 +14,7 @@ BRIDGE = Path(__file__).resolve().parent.parent / "bridge"
 BOX_MAC = "02:00:00:00:00:01"
 TV_MAC = "020000000002"
 sys.path.insert(0, str(BRIDGE))
+import soundbar  # noqa: E402
 import wake_on_lan  # noqa: E402
 
 
@@ -147,6 +148,128 @@ class PowerKeyTest(unittest.TestCase):
         self.addCleanup(without_address.loop.close)
         self.assertEqual(without_address.read_state(), {"etat": "injoignable"})
         self.assertEqual(self.press_power(without_address)[0], {"ok": False})
+
+
+SOUNDBAR = "ACME Bar"
+DUMP = """Bluetooth Status
+  Bonded devices:
+    02:00:00:00:00:0A [  LE  ] Remote
+    02:00:00:00:44:AD [BR/EDR] ACME Bar(AD)
+
+  === A2dpStateMachine for XX:XX:XX:XX:44:AD ===
+    mConnectionState: {bar}, mLastConnectionState: CONNECTED
+  === A2dpStateMachine for XX:XX:XX:XX:55:BE ===
+    mConnectionState: {other}, mLastConnectionState: CONNECTED
+"""
+
+
+class FakeBox:
+    """A box whose soundbar comes back after a given number of Bluetooth restarts or a given delay."""
+
+    def __init__(self, clock: list[float], restarts_needed: int = 99, back_at: float = 1e9, **links: bool):
+        self.clock, self.restarts_needed, self.back_at = clock, restarts_needed, back_at
+        self.links = {"is_bonded": True, "is_other_connected": False} | links
+        self.restarts = 0
+
+    def connect(self) -> bool:
+        return True
+
+    def audio_links(self, _name: str) -> soundbar.AudioLinks:
+        is_back = self.restarts >= self.restarts_needed or self.clock[0] >= self.back_at
+        return soundbar.AudioLinks(is_connected=is_back, **self.links)
+
+    def restart_bluetooth(self) -> None:
+        self.restarts += 1
+
+
+class SoundbarTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = [1000.0]
+        fake_time = mock.Mock(monotonic=lambda: self.clock[0], sleep=self.advance)
+        patcher = mock.patch.object(soundbar, "time", fake_time)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.is_on = True
+        self.keeper = soundbar.SoundbarKeeper(SOUNDBAR, lambda: self.is_on)
+
+    def advance(self, seconds: float) -> None:
+        self.clock[0] += seconds
+
+    def bring_back(self, **box: object) -> tuple[str, int, int]:
+        fake = FakeBox(self.clock, **box)
+        with mock.patch("builtins.print"):
+            return self.keeper.bring_back(fake), fake.restarts, self.keeper.resets_requested
+
+    def test_the_state_is_read_from_the_masked_addresses(self):
+        read = soundbar.parse_audio_links
+        idle = DUMP.format(bar="DISCONNECTED", other="DISCONNECTED")
+        self.assertEqual(read(idle, SOUNDBAR), soundbar.AudioLinks(True, False, False))
+        self.assertTrue(read(DUMP.format(bar="CONNECTED", other="DISCONNECTED"), SOUNDBAR).is_connected)
+        self.assertTrue(read(DUMP.format(bar="CONNECTING", other="CONNECTED"), SOUNDBAR).is_other_connected)
+        self.assertFalse(read(idle, "Another bar").is_bonded)
+
+    def test_a_box_that_connects_by_itself_is_left_alone(self):
+        self.assertEqual(self.bring_back(back_at=1004), ("connected", 0, 0))
+
+    def test_headphones_are_left_alone(self):
+        self.assertEqual(self.bring_back(is_other_connected=True)[1:], (0, 0))
+
+    def test_an_unpaired_soundbar_is_never_power_cycled(self):
+        self.assertEqual(self.bring_back(is_bonded=False)[1:], (0, 0))
+
+    def test_a_bluetooth_restart_comes_before_the_power_cycle(self):
+        self.assertEqual(self.bring_back(restarts_needed=1), ("connected after a Bluetooth restart", 1, 0))
+
+    def test_a_silent_soundbar_is_power_cycled_once_then_left_alone_for_a_while(self):
+        self.assertEqual(self.bring_back(), ("still silent after a power cycle", 2, 1))
+        self.assertEqual(self.bring_back(), ("silent, already power cycled recently", 1, 1))
+        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        self.assertEqual(self.bring_back()[2], 2)
+
+    def test_no_power_cycle_once_the_box_is_off(self):
+        self.is_on = False
+        self.assertEqual(self.bring_back(), ("box turned off meanwhile", 1, 0))
+
+    def test_a_failed_check_never_raises(self):
+        box = mock.Mock(connect=mock.Mock(return_value=False))
+        with mock.patch("builtins.print") as printed:
+            self.keeper.check(box)
+        self.assertIn("check stopped", str(printed.call_args))
+        self.assertEqual(self.keeper.resets_requested, 0)
+
+    def test_the_port_of_the_right_box_is_used(self):
+        rows = "\n".join(
+            f"=;eth0;IPv4;adb-{host};{soundbar.ADB_SERVICE};local;Android.local;{host};{port};" + '"v=1"'
+            for host, port in (("192.0.2.1", 1111), ("192.0.2.2", 2222))
+        )
+        with mock.patch.object(soundbar, "run", side_effect=[rows, "", "connected to 192.0.2.2:2222"]) as run:
+            self.assertTrue(soundbar.BoxShell("192.0.2.2").connect())
+        self.assertEqual(run.call_args.args[-2:], ("connect", "192.0.2.2:2222"))
+
+
+class SoundbarTriggerTest(unittest.TestCase):
+    def setUp(self):
+        self.bridge = load("chromecast-bridge.py", "Box", BOX_MAC, SOUNDBAR)
+        self.addCleanup(self.bridge.loop.close)
+        self.bridge.remote = mock.Mock(is_on=True, host="192.0.2.2")
+        self.bridge.threading = mock.Mock()
+        self.bridge.threading.Thread.return_value.is_alive.return_value = False
+        self.started = self.bridge.threading.Thread.return_value.start
+
+    def test_only_a_power_on_starts_a_check(self):
+        for is_on, checks in ((False, 0), (True, 1), (True, 1), (False, 1), (True, 2)):
+            self.bridge.follow_power(is_on)
+            self.assertEqual(self.started.call_count, checks)
+
+    def test_a_box_that_left_the_network_is_checked_when_it_comes_back(self):
+        with mock.patch.object(self.bridge, "loop"):
+            for available, checks in ((True, 1), (False, 1), (True, 2)):
+                self.bridge.on_availability_changed(available)
+                self.assertEqual(self.started.call_count, checks)
+
+    def test_the_requests_are_published_even_while_the_box_sleeps(self):
+        self.bridge.soundbar_keeper.resets_requested = 3
+        self.assertEqual(self.bridge.read_state(), {"etat": "injoignable", "allume": False, "resets_barre": 3})
 
 
 if __name__ == "__main__":

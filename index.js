@@ -11,6 +11,7 @@
  * them only together with bridge/chromecast-bridge.py.
  *   POST /touche {"touche": "<key name>"}  ->  {"ok": true | false}
  *   GET  /etat                              ->  {"etat": "ok" | "a_associer" | "injoignable", "allume": true | false, ...}
+ *   plus "resets_barre", the soundbar power cycles requested so far, when the bridge watches a soundbar
  *   ("injoignable" comes with "allume": false for a box known to be unreachable while it sleeps)
  */
 
@@ -20,6 +21,8 @@ const DEFAULT_NAME = 'Chromecast';
 const BRIDGE_URL = 'http://127.0.0.1:5052';
 const REQUEST_TIMEOUT_MS = 3000;
 const STATE_POLL_INTERVAL_MS = 10000;
+// Contract with the Homebridge configuration: a homebridge-dummy switch turns on when this line is logged.
+const SOUNDBAR_RESET_MESSAGE = 'Soundbar power cycle requested';
 
 /**
  * Forwards one key to the bridge. Never throws: a failure is only logged.
@@ -131,12 +134,20 @@ class ChromecastPlatform {
       .setCharacteristic(Characteristic.CurrentVisibilityState, Characteristic.CurrentVisibilityState.SHOWN);
     tv.addLinkedService(input);
 
+    // Power cycles already asked for; null until the first answer, whose requests may be old ones.
+    let soundbarResets = null;
+
     // Follow power changes made elsewhere, for example with the physical remote.
     setInterval(async () => {
       try {
         const state = await (
           await fetch(`${BRIDGE_URL}/etat`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
         ).json();
+        const resets = state.resets_barre ?? 0;
+        if (soundbarResets !== null && resets > soundbarResets) {
+          log.info(SOUNDBAR_RESET_MESSAGE);
+        }
+        soundbarResets = resets;
         if (state.etat !== 'a_associer' && state.allume != null && state.allume !== isOn) {
           isOn = state.allume;
           tv.updateCharacteristic(Characteristic.Active, isOn ? 1 : 0);
