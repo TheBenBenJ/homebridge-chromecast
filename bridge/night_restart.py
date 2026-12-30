@@ -30,8 +30,15 @@ START_SECONDS = 180  # the box is back in about a minute
 CEC_START_SECONDS = 5  # setting CEC back wakes the box a second later: not after it was turned off
 RESTART = "reboot"
 SLEEP = "input keyevent SLEEP"
-SCREEN_OFF = "mWakefulness=Asleep"
+WAKEFULNESS = "mWakefulness="
 CEC = "cmd hdmi_control cec_setting {} hdmi_cec_enabled"  # prints "hdmi_cec_enabled = 1"
+
+
+def is_box_off(box: BoxShell) -> bool:
+    power = box.shell("dumpsys power")
+    if WAKEFULNESS not in power:
+        raise BoxUnreachableError("no power state over adb")
+    return f"{WAKEFULNESS}Asleep" in power
 
 
 def is_cec_on(box: BoxShell) -> bool:
@@ -106,7 +113,7 @@ class NightRestarter:
         print("night restart:", outcome, flush=True)
 
     def work(self, box: BoxShell, is_due: bool) -> str:
-        was_off = SCREEN_OFF in box.shell("dumpsys power")
+        was_off = is_box_off(box)
         if self.cec_off_file.exists():
             self.restore_cec(box)
             if was_off:  # never under the eyes of someone who turned it on meanwhile

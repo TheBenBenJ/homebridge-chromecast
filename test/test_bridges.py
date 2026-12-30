@@ -284,9 +284,11 @@ class SoundbarTest(unittest.TestCase):
             f"=;eth0;IPv4;adb-{host};{box_shell.ADB_SERVICE};local;Android.local;{host};{port};" + '"v=1"'
             for host, port in (("192.0.2.1", 1111), ("192.0.2.2", 2222))
         )
-        with mock.patch.object(box_shell, "run", side_effect=[rows, "", "connected to 192.0.2.2:2222"]) as run:
-            self.assertTrue(box_shell.BoxShell("192.0.2.2").connect())
-        self.assertEqual(run.call_args.args[-2:], ("connect", "192.0.2.2:2222"))
+        for answer, expected in (("ready\n", True), ("adb: device offline\n", False)):
+            replies = [rows, "", "connected to 192.0.2.2:2222", answer]
+            with mock.patch.object(box_shell, "run", side_effect=replies) as run:
+                self.assertEqual(box_shell.BoxShell("192.0.2.2").connect(), expected)
+            self.assertEqual(run.call_args_list[2].args[-2:], ("connect", "192.0.2.2:2222"))
 
 
 class SoundbarTriggerTest(unittest.TestCase):
@@ -417,6 +419,12 @@ class NightRestartTest(unittest.TestCase):
         self.assertFalse(self.is_restarted(self.check()))
         self.cec = "1"
         self.assertFalse(self.is_restarted(self.check(day=2, is_cec_stuck=True)))
+
+    def test_an_unreadable_box_is_not_taken_for_one_that_is_on(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        with mock.patch("builtins.print") as printed:
+            self.assertFalse(self.is_restarted(self.check(power="adb: device offline")))
+        self.assertIn("no power state", str(printed.call_args))
 
     def test_a_box_without_cec_is_left_without(self):
         self.cec = "0"

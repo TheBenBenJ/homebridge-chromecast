@@ -51,12 +51,13 @@ class BoxShell:
         return None
 
     def connect(self) -> bool:
+        """True once a command goes through: just after a wake-up, adb says "connected" to a device still offline."""
         serial = self.find_serial()
         if not serial:
             return False
         self.adb("disconnect", serial)  # adb keeps a dead connection as "device" after a sleep
         self.serial = serial
-        return "connected to" in self.adb("connect", serial)
+        return "connected to" in self.adb("connect", serial) and self.shell("echo ready").strip() == "ready"
 
     def shell(self, command: str) -> str:
         return self.adb("-s", self.serial, "shell", command)
