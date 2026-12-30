@@ -340,6 +340,24 @@ class FakeTiviMate:
         return window(node(node(text=self.group), node(text="31"), focused=self.view == "groups"), *rows)
 
 
+class FakeYouTube:
+    """A box whose home screen comes back over the first launches."""
+
+    def __init__(self, home_returns: int):
+        self.home_returns, self.launches = home_returns, []
+
+    def connect(self) -> bool:
+        return True
+
+    def shell(self, command: str) -> str:
+        if command.startswith("am start"):
+            self.launches.append(command)
+            return "Starting: Intent {}"
+        if command == playback.READ_FOREGROUND:
+            return "tv.launcherx" if len(self.launches) <= self.home_returns else playback.YOUTUBE_PACKAGE
+        return ""
+
+
 class PlaybackTest(unittest.TestCase):
     def play(self, box: object, **request: str) -> str:
         with mock.patch.object(playback, "time"), mock.patch("builtins.print") as printed:
@@ -365,11 +383,21 @@ class PlaybackTest(unittest.TestCase):
         self.assertEqual(box.playing, "MOVIES")
 
     def test_a_video_opens_in_youtube(self):
-        box = mock.Mock(shell=mock.Mock(return_value="Starting: Intent {}"))
+        box = FakeYouTube(home_returns=0)
         self.assertIn("started", self.play(box, video="abcdefghijk"))
-        self.assertIn("watch?v=abcdefghijk' com.google.android.youtube.tv", box.shell.call_args.args[0])
-        box.shell.return_value = "Error: Activity not started"
-        self.assertIn("failed", self.play(box, video="abcdefghijk"))
+        (launch,) = box.launches
+        self.assertIn("watch?v=abcdefghijk' com.google.android.youtube.tv", launch)
+        self.assertNotIn("-S", launch)  # closing YouTube brings the home screen back over it
+
+    def test_a_video_covered_by_the_home_screen_is_opened_again(self):
+        box = FakeYouTube(home_returns=1)
+        self.assertIn("started", self.play(box, video="abcdefghijk"))
+        self.assertEqual(len(box.launches), 2)
+        self.assertIn("failed", self.play(FakeYouTube(home_returns=99), video="abcdefghijk"))
+
+    def test_a_refused_video_is_reported(self):
+        box = mock.Mock(shell=mock.Mock(return_value="Error: Activity not started"))
+        self.assertIn("failed: app not started", self.play(box, video="abcdefghijk"))
 
     def test_only_valid_requests_are_accepted(self):
         read = playback.PlaybackRequest.from_body

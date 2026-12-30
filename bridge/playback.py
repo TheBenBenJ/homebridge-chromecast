@@ -24,12 +24,16 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_NAME_MAX_CHARS = 60
 
 APP_START_SECONDS = 5
+HOME_RETURN_SECONDS = 6  # the home screen came back 3 s after the launch
+VIDEO_ATTEMPTS = 3
 KEY_SECONDS = 0.5
 PREVIEW_SECONDS = 2
 READ_ATTEMPTS = 4  # the screen cannot be read while it is animated
 NAVIGATION_STEPS = 8  # full screen, guide, group list: a few screens at most
 WINDOW_FILE = "/sdcard/window.xml"
 READ_SCREEN = f"uiautomator dump {WINDOW_FILE} > /dev/null 2>&1 && cat {WINDOW_FILE}; rm -f {WINDOW_FILE}"
+
+READ_FOREGROUND = "dumpsys activity activities | grep topResumedActivity"
 
 
 class PlaybackError(Exception):
@@ -156,14 +160,22 @@ class Player:
         self.box.shell("; ".join(f"input keyevent {key}; sleep {KEY_SECONDS}" for key in keys))
 
     def start(self, arguments: str) -> None:
-        """Start an app afresh (-S): whatever it was doing, its first screen is a known one."""
-        output = self.box.shell(f"am start -S {arguments}")
+        output = self.box.shell(f"am start {arguments}")
         if "Starting:" not in output or "Error" in output:
             raise PlaybackError(f"app not started: {output.strip()[-200:]}")
 
     def open_video(self, video: str) -> None:
+        """Open the link, again if needed: the home screen may come back over an app a few seconds after a wake-up.
+
+        YouTube is not closed first: that shows the home screen for a moment, which then comes back for the same reason.
+        """
         link = f"https://www.youtube.com/watch?v={video}"
-        self.start(f"-a android.intent.action.VIEW -d '{link}' {YOUTUBE_PACKAGE}")
+        for _ in range(VIDEO_ATTEMPTS):
+            self.start(f"-a android.intent.action.VIEW -d '{link}' {YOUTUBE_PACKAGE}")
+            time.sleep(HOME_RETURN_SECONDS)
+            if YOUTUBE_PACKAGE in self.box.shell(READ_FOREGROUND):
+                return
+        raise PlaybackError("YouTube does not stay in front")
 
     def read_screen(self) -> Screen:
         for _ in range(READ_ATTEMPTS):
@@ -184,7 +196,8 @@ class Player:
             self.press("DPAD_CENTER")
 
     def start_tivimate(self) -> None:
-        self.start(f"-n {TIVIMATE_ACTIVITY}")
+        """Start it afresh (-S): whatever it was doing, few screens then separate it from the group list."""
+        self.start(f"-S -n {TIVIMATE_ACTIVITY}")
         time.sleep(APP_START_SECONDS)
 
     def reach_groups(self) -> None:
