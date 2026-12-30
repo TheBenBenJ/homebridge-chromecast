@@ -62,8 +62,10 @@ RETRY_SECONDS = 5  # a box that wakes up is found soon enough for its soundbar
 DISCOVERY_TIMEOUT_SECONDS = 8
 PAIRING_TIMEOUT_SECONDS = 20
 WAKE_TIMEOUT_SECONDS = 40
-TURN_ON_TIMEOUT_SECONDS = WAKE_TIMEOUT_SECONDS + 10
+WAKE_KEY_ATTEMPTS = 4
+WAKE_KEY_SECONDS = 3  # the box says it is on about a second after the key
 POWER_STATE_TIMEOUT_SECONDS = 3  # the box announces its power state just after the connection
+TURN_ON_TIMEOUT_SECONDS = WAKE_TIMEOUT_SECONDS + POWER_STATE_TIMEOUT_SECONDS + WAKE_KEY_ATTEMPTS * WAKE_KEY_SECONDS + 5
 
 # Statuses reported by GET /etat (contract values).
 STATUS_OK = "ok"
@@ -182,6 +184,24 @@ def is_connected() -> bool:
     return state["status"] == STATUS_OK and state.get("reachable", True)
 
 
+async def press_until_on() -> bool:
+    """Press the wake key until the box says it is on; False if it never does.
+
+    To call while the box is kept awake: left alone, it suspends within a second, before it has acted on the key.
+    """
+    for _ in range(WAKE_KEY_ATTEMPTS):
+        if remote.is_on:
+            return True
+        try:
+            remote.send_key_command("WAKEUP")  # not the power key, a toggle that a second press would undo
+        except ConnectionClosed:
+            return False
+        deadline = loop.time() + WAKE_KEY_SECONDS
+        while not remote.is_on and loop.time() < deadline:
+            await asyncio.sleep(0.1)
+    return bool(remote.is_on)
+
+
 async def wake_and_power_on() -> None:
     """Wake the sleeping box over the network, connect again, then turn it on if it is not on already.
 
@@ -204,9 +224,7 @@ async def wake_and_power_on() -> None:
         deadline = loop.time() + POWER_STATE_TIMEOUT_SECONDS
         while remote.is_on is None and loop.time() < deadline:
             await asyncio.sleep(0.1)
-        if not remote.is_on:
-            remote.send_key_command(KEYS["marche"])
-        print("box woken up", flush=True)
+        print("box woken up" if await press_until_on() else "the box woke up but did not turn on", flush=True)
 
 
 def start_wake() -> None:
