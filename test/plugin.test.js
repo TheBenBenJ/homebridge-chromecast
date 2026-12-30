@@ -99,9 +99,10 @@ function makePlatform(config = {}) {
   };
   require('../index.js')(api);
   const warnings = [];
-  const log = { info: () => {}, debug: () => {}, warn: (m) => warnings.push(m) };
+  const infos = [];
+  const log = { info: (m) => infos.push(m), debug: () => {}, warn: (m) => warnings.push(m) };
   const platform = new registered.platformClass(log, config, api);
-  return { platform, registered, handlers, published, warnings };
+  return { platform, registered, handlers, published, warnings, infos };
 }
 
 function publish(config) {
@@ -283,5 +284,26 @@ describe('power', () => {
     mock.timers.tick(10000);
     await flush();
     assert.equal(tv.getCharacteristic(Characteristic.Active).getter(), 0);
+  });
+});
+
+describe('soundbar', () => {
+  // A homebridge-dummy switch watches the log for this exact line.
+  const LINE = 'Soundbar power cycle requested';
+
+  test('each new request of the bridge is logged once, old requests are not', async () => {
+    fakeBridge();
+    const { infos } = publish();
+    const poll = async (resets) => {
+      fakeBridge({ state: { etat: 'ok', allume: true, resets_barre: resets } });
+      mock.timers.tick(10000);
+      await flush();
+      return infos.filter((line) => line === LINE).length;
+    };
+    assert.equal(await poll(2), 0, 'requests made before Homebridge started');
+    assert.equal(await poll(3), 1);
+    assert.equal(await poll(3), 1);
+    assert.equal(await poll(0), 1, 'bridge restarted');
+    assert.equal(await poll(1), 2);
   });
 });

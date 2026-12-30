@@ -4,10 +4,11 @@
 Keeps an Android TV Remote protocol connection open (androidtvremote2) and serves it to the
 plugin over HTTP.
 
-Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address]
+Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth soundbar name]]
 
 The MAC address is for a box that sleeps deeply, unreachable while it is off: it then counts as off, and the
 power key wakes it up over Wake-on-LAN.
+The soundbar name (or its start) turns on the check of soundbar.py at each power on of the box.
 
 Keep it running as a service (systemd or launchd, see README). It listens on 127.0.0.1:5052 only
 and has no authentication: only the Homebridge plugin talks to it. The pairing certificate and
@@ -17,6 +18,7 @@ HTTP API. Paths, field names and values are a contract with index.js and stay in
 GET  /etat         {"etat": "ok" | "a_associer" | "injoignable", "allume", "app", "volume", "muet"}
                    (a_associer = pairing needed, injoignable = unreachable, allume = on, muet = muted)
                    With a MAC address, "injoignable" comes with "allume": false.
+                   With a soundbar, always "resets_barre": the power cycles requested since the bridge started.
 POST /touche       {"touche"}: one key name from KEYS
 POST /association  {} shows a code on the Chromecast screen, {"code"} completes the pairing
 """
@@ -33,13 +35,15 @@ from typing import Any
 
 import pychromecast
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
+from soundbar import BoxShell, SoundbarKeeper
 from wake_on_lan import kept_awake, magic_packet
 
 CERT_DIR = Path.home() / ".homebridge/chromecast"
-if len(sys.argv) not in (2, 3):
-    sys.exit("usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address]")
+if len(sys.argv) not in (2, 3, 4):
+    sys.exit("usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth soundbar name]]")
 CHROMECAST_NAME = sys.argv[1]
-CHROMECAST_MAC = sys.argv[2] if len(sys.argv) == 3 else None
+CHROMECAST_MAC = sys.argv[2] if len(sys.argv) > 2 else None
+SOUNDBAR_NAME = sys.argv[3] if len(sys.argv) > 3 else None
 if CHROMECAST_MAC:
     magic_packet(CHROMECAST_MAC)  # a wrong address stops the bridge now, not at the first power key
 PORT = 5052
@@ -48,7 +52,7 @@ CLIENT_NAME = (
 )
 # Unreachable this long: exit so the service manager restarts the bridge and looks the Chromecast up again.
 MAX_OUTAGE_SECONDS = 300
-RETRY_SECONDS = 20
+RETRY_SECONDS = 5  # a box that wakes up is found soon enough for its soundbar
 DISCOVERY_TIMEOUT_SECONDS = 8
 PAIRING_TIMEOUT_SECONDS = 20
 WAKE_TIMEOUT_SECONDS = 40
@@ -87,6 +91,8 @@ state: dict[str, Any] = {"status": STATUS_UNREACHABLE}  # "status", plus "reacha
 outage_timer: asyncio.TimerHandle | None = None
 connection_task: asyncio.Task[None] | None = None  # connect(), when started by start_connection()
 wake_task: asyncio.Task[None] | None = None  # wake_and_power_on() in progress, or the last one
+was_on = False  # last power state seen, to act on the change only
+soundbar_thread: threading.Thread | None = None  # soundbar check in progress, or the last one
 
 
 def find_host() -> str | None:
@@ -102,10 +108,29 @@ def on_availability_changed(available: bool) -> None:
     """androidtvremote2 callback: track reachability, and exit after MAX_OUTAGE_SECONDS without the Chromecast."""
     global outage_timer
     state.update(reachable=available)
+    follow_power(available and bool(remote.is_on))
     if outage_timer:
         outage_timer.cancel()
     # os._exit and not sys.exit: this runs in the event loop thread, and sys.exit would only stop that thread.
     outage_timer = None if available else loop.call_later(MAX_OUTAGE_SECONDS, os._exit, 1)
+
+
+def is_box_on() -> bool:
+    return is_connected() and bool(remote.is_on)
+
+
+soundbar_keeper = SoundbarKeeper(SOUNDBAR_NAME, is_box_on) if SOUNDBAR_NAME else None
+
+
+def follow_power(is_on: bool) -> None:
+    """Check the soundbar when the box turns on, in a thread: adb calls would block the event loop."""
+    global was_on, soundbar_thread
+    has_turned_on = is_on and not was_on
+    was_on = is_on
+    if not has_turned_on or soundbar_keeper is None or (soundbar_thread and soundbar_thread.is_alive()):
+        return
+    soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(BoxShell(remote.host),), daemon=True)
+    soundbar_thread.start()
 
 
 async def connect() -> None:
@@ -134,6 +159,7 @@ async def connect() -> None:
         state["status"] = STATUS_OK
         on_availability_changed(True)  # forgets the outage of a previous connection
         remote.add_is_available_updated_callback(on_availability_changed)
+        remote.add_is_on_updated_callback(follow_power)
         remote.keep_reconnecting(lambda: state.update(status=STATUS_NEEDS_PAIRING))
         return
 
@@ -194,6 +220,11 @@ def run_in_loop(coro: Coroutine[Any, Any, Any], timeout: float = PAIRING_TIMEOUT
 
 def read_state() -> dict[str, Any]:
     """Body of GET /etat."""
+    resets = {"resets_barre": soundbar_keeper.resets_requested} if soundbar_keeper else {}
+    return read_box_state() | resets
+
+
+def read_box_state() -> dict[str, Any]:
     if not is_connected():
         status = STATUS_UNREACHABLE if state["status"] == STATUS_OK else state["status"]
         sleeping = CHROMECAST_MAC and status == STATUS_UNREACHABLE and (wake_task is None or wake_task.done())
