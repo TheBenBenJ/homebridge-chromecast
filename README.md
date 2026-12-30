@@ -226,8 +226,9 @@ repository (`docs/operations.md`).
   The plugin sends it only when HomeKit asks for the opposite of the known state, and polls the
   bridge every 10 s so that the known state follows the physical remote.
 - **A sleeping box counts as off.** With its MAC address configured, unreachable means asleep, so the plugin shows
-  it off and sends the power key again; the bridge then wakes the box, reconnects, and only presses power if it is
-  still off. The packets are repeated because the box falls asleep again within seconds.
+  it off and sends the power key again; the bridge then wakes the box, reconnects, and presses the wake key
+  until it says it is on. The packets go on until then: the box falls asleep again within a second or two, even
+  with a key waiting.
 - **adb to start an app.** The box's remote service opens links only, and no longer starts an app by its name
   (`market://launch`, removed by Google in 2026). TiviMate 6 declares no link at all, and starts on the last channel or
   on its guide, in the last group used: the bridge reads the screen instead of typing keys blindly. Playback and the

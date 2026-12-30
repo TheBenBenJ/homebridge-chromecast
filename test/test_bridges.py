@@ -93,19 +93,42 @@ class PowerKeyTest(unittest.TestCase):
         self.bridge = load("chromecast-bridge.py", "Box", BOX_MAC)
         self.addCleanup(self.bridge.loop.close)
 
-    def wake(self, is_on: bool) -> mock.Mock:
-        """Run wake_and_power_on() against a box that connects at once, and return its remote."""
-        bridge = self.bridge
+    def wake(self, *, is_on: bool = False, ignored_keys: int = 0) -> tuple[mock.Mock, list[bool]]:
+        """Run wake_and_power_on() against a box that connects at once and ignores the first keys.
+
+        Return its remote, and whether the box was still kept awake at each key and once on.
+        """
+        bridge, held, awake_when = self.bridge, [], []
         remote = mock.Mock(is_on=is_on)
+
+        def turn_on():
+            awake_when.append(bool(held))
+            remote.is_on = True
+
+        def press(_key):
+            awake_when.append(bool(held))
+            if remote.send_key_command.call_count > ignored_keys:
+                bridge.loop.call_later(0.02, turn_on)  # a box needs a moment to act on the key
 
         async def connect():
             bridge.remote = remote
             bridge.state.update(status=bridge.STATUS_OK, reachable=True)
 
-        with mock.patch.object(bridge, "connect", connect), mock.patch.object(bridge, "kept_awake") as awake:
+        @contextmanager
+        def kept_awake(mac):
+            held.append(mac)
+            yield
+            held.clear()
+
+        remote.send_key_command.side_effect = press
+        with (
+            mock.patch.object(bridge, "connect", connect),
+            mock.patch.object(bridge, "kept_awake", kept_awake),
+            mock.patch.object(bridge, "WAKE_KEY_SECONDS", 0.15),
+        ):
             bridge.loop.run_until_complete(bridge.wake_and_power_on())
-        awake.assert_called_once_with(BOX_MAC)
-        return remote
+            bridge.loop.run_until_complete(asyncio.sleep(0.05))
+        return remote, awake_when
 
     def press_power(self, bridge: types.ModuleType) -> tuple[dict, mock.Mock]:
         handler = mock.Mock(reply=lambda body, status=200: body)
@@ -113,10 +136,20 @@ class PowerKeyTest(unittest.TestCase):
             return bridge.Handler.post_key(handler, {"touche": "marche"}), loop
 
     def test_a_sleeping_box_is_turned_on(self):
-        self.wake(is_on=False).send_key_command.assert_called_once_with("POWER")
+        remote, _ = self.wake()
+        remote.send_key_command.assert_called_once_with("WAKEUP")
+
+    def test_the_box_is_kept_awake_until_it_is_on(self):
+        _, awake_when = self.wake(ignored_keys=1)
+        self.assertEqual(awake_when, [True, True, True])
+
+    def test_an_ignored_key_is_repeated_a_few_times(self):
+        self.assertEqual(self.wake(ignored_keys=2)[0].send_key_command.call_count, 3)
+        remote, _ = self.wake(ignored_keys=99)
+        self.assertEqual(remote.send_key_command.call_count, self.bridge.WAKE_KEY_ATTEMPTS)
 
     def test_a_box_that_woke_up_on_is_not_turned_off(self):
-        self.wake(is_on=True).send_key_command.assert_not_called()
+        self.wake(is_on=True)[0].send_key_command.assert_not_called()
 
     def test_a_box_that_does_not_answer_is_looked_up_again(self):
         bridge = self.bridge
