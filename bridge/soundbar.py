@@ -31,7 +31,7 @@ RESET_COOLDOWN_SECONDS = 600  # a soundbar unplugged on purpose is not power cyc
 BONDED_DEVICE = re.compile(r"^\s+(?P<address>(?:[0-9A-F]{2}:){5}[0-9A-F]{2}) \[[^]]*\] (?P<name>.+?)\s*$", re.M)
 # dumpsys hides the start of the addresses here: XX:XX:XX:XX:44:AD.
 AUDIO_LINK = re.compile(
-    r"=== A2dpStateMachine for (?P<address>\S+) ===.*?mConnectionState: (?P<state>\w+)", re.S | re.I
+    r"=== A2dpStateMachine for (?P<address>\S+)(?: \(Active\))? ===.*?mConnectionState: (?P<state>\w+)", re.S | re.I
 )
 VISIBLE_ADDRESS_CHARS = 5
 

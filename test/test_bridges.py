@@ -204,7 +204,10 @@ class SoundbarTest(unittest.TestCase):
         read = soundbar.parse_audio_links
         idle = DUMP.format(bar="DISCONNECTED", other="DISCONNECTED")
         self.assertEqual(read(idle, SOUNDBAR), soundbar.AudioLinks(True, False, False))
-        self.assertTrue(read(DUMP.format(bar="CONNECTED", other="DISCONNECTED"), SOUNDBAR).is_connected)
+        connected = DUMP.format(bar="CONNECTED", other="DISCONNECTED")
+        self.assertTrue(read(connected, SOUNDBAR).is_connected)
+        in_use = connected.replace("44:AD ===", "44:AD (Active) ===")  # the device that plays the sound
+        self.assertEqual(read(in_use, SOUNDBAR), soundbar.AudioLinks(True, True, False))
         self.assertTrue(read(DUMP.format(bar="CONNECTING", other="CONNECTED"), SOUNDBAR).is_other_connected)
         self.assertFalse(read(idle, "Another bar").is_bonded)
 
