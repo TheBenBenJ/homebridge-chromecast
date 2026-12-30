@@ -318,12 +318,19 @@ class NightRestartTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.count_file = Path(folder.name) / "times-off"
-        self.restarter = night_restart.NightRestarter(self.count_file, 4, BOX_MAC, lambda: "192.0.2.2")
+        self.folder = Path(folder.name)
+        self.restarter = night_restart.NightRestarter(self.folder, 4, BOX_MAC, lambda: "192.0.2.2")
         self.time = 0.0
+        self.cec = "1"
 
     def check(
-        self, *, day: int = 1, hour: int = 4, power: str = "mWakefulness=Asleep", uptimes=(900.0, 12.0)
+        self,
+        *,
+        day: int = 1,
+        hour: int = 4,
+        power: str = "mWakefulness=Asleep",
+        uptimes=(900.0, 12.0),
+        is_cec_stuck: bool = False,
     ) -> mock.Mock:
         """One check against a box that gives these uptimes in turn; return its shell."""
         readings = iter(uptimes)
@@ -331,6 +338,9 @@ class NightRestartTest(unittest.TestCase):
         def shell(command: str) -> str:
             if command == night_restart.RESTART:
                 raise box_shell.ADB_ERRORS[1]("the connection died")
+            if "cec_setting" in command:
+                self.cec = command[-1] if " set " in command and not is_cec_stuck else self.cec
+                return f"hdmi_cec_enabled = {self.cec}\n"
             return power if command == "dumpsys power" else f"{next(readings, uptimes[-1])} 0.0"
 
         def sleep(seconds: float) -> None:
@@ -378,11 +388,46 @@ class NightRestartTest(unittest.TestCase):
         self.check(uptimes=(900.0, 960.0))
         self.assertEqual(self.restarter.count(), night_restart.MAX_TURN_OFFS)
 
+    def commands(self, box: mock.Mock) -> list[str]:
+        """What the box was told to do, without the readings."""
+        sent = [call.args[0] for call in box.shell.call_args_list]
+        return [c for c in sent if c in (night_restart.RESTART, night_restart.SLEEP) or "cec_setting set" in c]
+
+    def test_the_tv_stays_off_and_the_box_is_turned_off_last(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        cec_off, restart, cec_on, sleep = self.commands(self.check())
+        self.assertEqual((cec_off[-1], restart, cec_on[-1], sleep), ("0", "reboot", "1", night_restart.SLEEP))
+        self.assertEqual(self.commands(self.check(day=2)), [])
+
+    def test_cec_comes_back_after_a_restart_that_was_not_seen(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.check(uptimes=(900.0, 960.0))
+        self.assertEqual(self.cec, "0")
+        self.restarter = night_restart.NightRestarter(self.folder, 4, BOX_MAC, lambda: "192.0.2.2")
+        self.check(hour=12, is_cec_stuck=True)
+        self.assertEqual(self.cec, "0")
+        box = self.check(hour=12, power="mWakefulness=Awake")
+        self.assertEqual(self.cec, "1")
+        self.assertNotIn(night_restart.SLEEP, self.commands(box))
+        self.assertEqual(self.commands(self.check(hour=13)), [])
+
+    def test_no_restart_that_would_light_the_tv(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.cec = "error: closed"
+        self.assertFalse(self.is_restarted(self.check()))
+        self.cec = "1"
+        self.assertFalse(self.is_restarted(self.check(day=2, is_cec_stuck=True)))
+
+    def test_a_box_without_cec_is_left_without(self):
+        self.cec = "0"
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.assertEqual(self.commands(self.check()), [night_restart.RESTART, night_restart.SLEEP])
+
     def test_the_count_survives_the_bridge_and_a_damaged_file(self):
         self.turn_off(3)
-        again = night_restart.NightRestarter(self.count_file, 4, None, lambda: None)
+        again = night_restart.NightRestarter(self.folder, 4, None, lambda: None)
         self.assertEqual(again.count(), 3)
-        self.count_file.write_text("", encoding="ascii")
+        again.count_file.write_text("", encoding="ascii")
         self.assertEqual(again.count(), 0)
 
     def test_the_bridge_counts_each_time_off_once(self):
@@ -392,6 +437,17 @@ class NightRestartTest(unittest.TestCase):
         for is_on in (False, True, True, False, False, True, False):
             bridge.follow_power(is_on)
         self.assertEqual(self.restarter.count(), 2)
+
+    def test_the_soundbar_is_left_alone_during_a_restart(self):
+        bridge = load("chromecast-bridge.py", "Box", BOX_MAC, SOUNDBAR, "4")
+        self.addCleanup(bridge.loop.close)
+        bridge.night_restarter, bridge.remote = self.restarter, mock.Mock()
+        with mock.patch.object(bridge.threading, "Thread") as thread:
+            for is_working in (True, False):
+                self.restarter.is_working = is_working
+                bridge.follow_power(True)
+                self.assertEqual(thread.called, not is_working)
+                bridge.follow_power(False)
 
     def test_without_an_hour_nothing_is_restarted(self):
         bridge = load("chromecast-bridge.py", "Box", BOX_MAC, SOUNDBAR)

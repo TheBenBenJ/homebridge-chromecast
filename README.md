@@ -144,9 +144,10 @@ turned off 20 times:
 venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address> "<soundbar name>" 4
 ```
 
-It restarts only a box that is off, with its screen kept off, and tries once a night. It needs adb on the box, set up as
-for the soundbar above. Android turns wireless debugging off at each restart: something on the box has to turn it on
-again, such as [airplay-chromecast](https://github.com/TheBenBenJ/airplay-chromecast), otherwise the bridge loses adb.
+It restarts only a box that is off, and tries once a night. HDMI-CEC is off meanwhile, so that the TV stays off; if the
+box stops answering before it is on again, the bridge tries again every 20 minutes. It needs adb on the box, set up as for
+the soundbar above. Android turns wireless debugging off at each restart: something on the box has to turn it on again,
+such as [airplay-chromecast](https://github.com/TheBenBenJ/airplay-chromecast), otherwise the bridge loses adb.
 Each try prints one `night restart: ...` line.
 
 ### Optional: play a video or a channel

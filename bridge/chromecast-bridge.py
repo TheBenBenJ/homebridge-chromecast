@@ -138,9 +138,7 @@ def current_host() -> str | None:
 
 
 soundbar_keeper = SoundbarKeeper(SOUNDBAR_NAME, is_box_on) if SOUNDBAR_NAME else None
-night_restarter = (
-    None if RESTART_HOUR is None else NightRestarter(CERT_DIR / "times-off", RESTART_HOUR, CHROMECAST_MAC, current_host)
-)
+night_restarter = None if RESTART_HOUR is None else NightRestarter(CERT_DIR, RESTART_HOUR, CHROMECAST_MAC, current_host)
 
 
 def follow_power(is_on: bool) -> None:
@@ -153,6 +151,8 @@ def follow_power(is_on: bool) -> None:
     was_on = is_on
     if has_turned_off and night_restarter:
         night_restarter.count_turn_off()
+    if night_restarter and night_restarter.is_working:
+        return
     if not has_turned_on or soundbar_keeper is None or (soundbar_thread and soundbar_thread.is_alive()):
         return
     soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(SoundbarBox(remote.host),), daemon=True)
