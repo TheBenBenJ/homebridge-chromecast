@@ -33,7 +33,8 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Coroutine
+import time
+from collections.abc import Callable, Coroutine
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,7 @@ from box_shell import BoxShell, BoxUnreachableError
 from night_restart import NightRestarter
 from playback import ADB_SOCKET as PLAYBACK_SOCKET
 from playback import PlaybackRequest, Player
-from soundbar import SoundbarBox, SoundbarKeeper
+from soundbar import RECHECK_SECONDS, SoundbarBox, SoundbarKeeper
 from wake_on_lan import kept_awake, magic_packet
 
 CERT_DIR = Path.home() / ".homebridge/chromecast"
@@ -105,6 +106,7 @@ outage_timer: asyncio.TimerHandle | None = None
 connection_task: asyncio.Task[None] | None = None  # connect(), when started by start_connection()
 wake_task: asyncio.Task[None] | None = None  # wake_and_power_on() in progress, or the last one
 was_on = False  # last power state seen, to act on the change only
+soundbar_lock = threading.Lock()
 soundbar_thread: threading.Thread | None = None  # soundbar check in progress, or the last one
 playback_thread: threading.Thread | None = None  # launch in progress, or the last one
 
@@ -141,22 +143,40 @@ soundbar_keeper = SoundbarKeeper(SOUNDBAR_NAME, is_box_on) if SOUNDBAR_NAME else
 night_restarter = None if RESTART_HOUR is None else NightRestarter(CERT_DIR, RESTART_HOUR, CHROMECAST_MAC, current_host)
 
 
+def start_soundbar_check(action: Callable[[SoundbarBox], None]) -> None:
+    """Run one soundbar check at a time in a thread, never during a night restart."""
+    global soundbar_thread
+    if soundbar_keeper is None or (night_restarter and night_restarter.is_working):
+        return
+    with soundbar_lock:
+        if soundbar_thread and soundbar_thread.is_alive():
+            return
+        soundbar_thread = threading.Thread(target=action, args=(SoundbarBox(remote.host),), daemon=True)
+        soundbar_thread.start()
+
+
+def watch_soundbar() -> None:
+    """Notice a soundbar that drops while the box stays on."""
+    if soundbar_keeper is None:
+        return
+    while True:
+        time.sleep(RECHECK_SECONDS)
+        if is_box_on():
+            start_soundbar_check(soundbar_keeper.recheck)
+
+
 def follow_power(is_on: bool) -> None:
     """Count the times the box turns off, and check the soundbar when it turns on.
 
     The check runs in a thread: adb calls would block the event loop.
     """
-    global was_on, soundbar_thread
+    global was_on
     has_turned_on, has_turned_off = is_on and not was_on, was_on and not is_on
     was_on = is_on
     if has_turned_off and night_restarter:
         night_restarter.count_turn_off()
-    if night_restarter and night_restarter.is_working:
-        return
-    if not has_turned_on or soundbar_keeper is None or (soundbar_thread and soundbar_thread.is_alive()):
-        return
-    soundbar_thread = threading.Thread(target=soundbar_keeper.check, args=(SoundbarBox(remote.host),), daemon=True)
-    soundbar_thread.start()
+    if has_turned_on and soundbar_keeper is not None:
+        start_soundbar_check(soundbar_keeper.check)
 
 
 async def connect() -> None:
@@ -390,6 +410,8 @@ def main() -> None:
     loop.call_soon_threadsafe(start_connection)
     if night_restarter:
         threading.Thread(target=night_restarter.watch, daemon=True).start()
+    if soundbar_keeper:
+        threading.Thread(target=watch_soundbar, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

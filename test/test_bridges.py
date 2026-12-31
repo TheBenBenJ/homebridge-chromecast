@@ -273,7 +273,43 @@ class SoundbarTest(unittest.TestCase):
 
     def test_no_power_cycle_once_the_box_is_off(self):
         self.is_on = False
-        self.assertEqual(self.bring_back(), ("box turned off meanwhile", 1, 0))
+        self.assertEqual(self.bring_back(), ("box turned off meanwhile", 0, 0))
+
+    def test_a_soundbar_that_drops_while_the_box_is_on_is_recovered(self):
+        healthy = FakeBox(self.clock, back_at=0)
+        dropped = FakeBox(self.clock)
+        headphones = FakeBox(self.clock, is_other_connected=True)
+        unpaired = FakeBox(self.clock, is_bonded=False)
+        with mock.patch("builtins.print") as printed:
+            self.keeper.recheck(healthy)
+            self.keeper.recheck(headphones)
+            self.keeper.recheck(unpaired)
+            self.is_on = False
+            self.keeper.recheck(dropped)
+            self.assertEqual(dropped.restarts, 0)
+            self.is_on = True
+            self.assertEqual(printed.call_count, 0)
+            self.keeper.recheck(dropped)
+            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2, 1))
+            self.keeper.recheck(dropped)  # inside cooldown: no Bluetooth restart spam
+            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2, 1))
+            self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+            self.keeper.recheck(dropped)
+            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (4, 2))
+        self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed and unpaired.is_closed)
+        broken = mock.Mock(connect=mock.Mock(return_value=False))
+        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        with mock.patch("builtins.print") as printed:
+            self.keeper.recheck(broken)
+            self.assertEqual(printed.call_count, 0)
+
+    def test_a_recheck_never_touches_a_box_during_cooldown(self):
+        dropped = FakeBox(self.clock)
+        with mock.patch("builtins.print"):
+            self.keeper.recheck(dropped)
+        with mock.patch.object(dropped, "connect") as connect:
+            self.keeper.recheck(dropped)
+            self.assertFalse(connect.called)
 
     def test_a_failed_check_never_raises(self):
         box = mock.Mock(connect=mock.Mock(return_value=False))
@@ -338,6 +374,20 @@ class SoundbarTriggerTest(unittest.TestCase):
     def test_the_requests_are_published_even_while_the_box_sleeps(self):
         self.bridge.soundbar_keeper.resets_requested = 3
         self.assertEqual(self.bridge.read_state(), {"etat": "injoignable", "allume": False, "resets_barre": 3})
+
+    def test_a_staying_on_box_keeps_watching_its_soundbar(self):
+        self.bridge.state["status"] = self.bridge.STATUS_OK
+        self.bridge.remote.is_on = True
+        with mock.patch.object(self.bridge, "time", mock.Mock(sleep=mock.Mock(side_effect=[None, StopIteration]))):
+            with self.assertRaises(StopIteration):
+                self.bridge.watch_soundbar()
+        self.assertEqual(self.started.call_count, 1)
+        self.assertEqual(self.bridge.threading.Thread.call_args.kwargs["target"], self.bridge.soundbar_keeper.recheck)
+        self.bridge.remote.is_on = False
+        with mock.patch.object(self.bridge, "time", mock.Mock(sleep=mock.Mock(side_effect=[None, StopIteration]))):
+            with self.assertRaises(StopIteration):
+                self.bridge.watch_soundbar()
+        self.assertEqual(self.started.call_count, 1)
 
 
 class NightRestartTest(unittest.TestCase):
