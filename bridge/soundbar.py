@@ -1,8 +1,9 @@
 """Bring a Bluetooth soundbar back when the box turns on without it.
 
 Seen on a Xiaomi box: some wake-ups never try to reach the soundbar, and the soundbar sometimes stops answering until
-its power is cut. So, at each power on: let the box connect by itself, then restart its Bluetooth (Android calls its
-last audio device back when Bluetooth starts), then ask for a power cycle of the soundbar, once.
+its power is cut. So, at each power on (and every 30 s while the box stays on): let the box connect by itself, then
+restart its Bluetooth (Android calls its last audio device back when Bluetooth starts), then ask for a power cycle of
+the soundbar, once.
 
 The Android TV Remote protocol says nothing about Bluetooth, hence adb (box_shell.py).
 """
@@ -18,6 +19,7 @@ SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
 RESET_COOLDOWN_SECONDS = 600  # a soundbar unplugged on purpose is not power cycled at every wake-up
+RECHECK_SECONDS = 30  # catches a soundbar that drops after the box woke up
 
 BONDED_DEVICE = re.compile(r"^\s+(?P<address>(?:[0-9A-F]{2}:){5}[0-9A-F]{2}) \[[^]]*\] (?P<name>.+?)\s*$", re.M)
 # dumpsys hides the start of the addresses here: XX:XX:XX:XX:44:AD.
@@ -79,6 +81,9 @@ class SoundbarKeeper:
     resets_requested: int = 0  # read by the plugin through GET /etat, which power cycles the soundbar when it grows
     last_reset: float | None = field(default=None)
 
+    def is_in_cooldown(self) -> bool:
+        return self.last_reset is not None and time.monotonic() - self.last_reset < RESET_COOLDOWN_SECONDS
+
     def check(self, box: SoundbarBox) -> None:
         """Run the whole sequence and print its outcome. Never raises: the bridge must survive a failed check."""
         try:
@@ -88,24 +93,42 @@ class SoundbarKeeper:
             outcome = f"check stopped: {error}"
         print("soundbar:", outcome, flush=True)
 
-    def bring_back(self, box: SoundbarBox) -> str:
-        links = box.audio_links(self.soundbar_name)
-        if not links.is_bonded:
+    def recheck(self, box: SoundbarBox) -> None:
+        """Watch for a drop while the box stays on; silent when all is well or after a recent power cycle."""
+        if not self.is_box_on() or self.is_in_cooldown():
+            return
+        try:
+            with connected(box):
+                links = box.audio_links(self.soundbar_name)
+                if not links.is_bonded or links.is_connected or links.is_other_connected:
+                    return
+                outcome = self.bring_back(box, links)
+        except (BoxUnreachableError, *ADB_ERRORS):
+            return
+        print("soundbar:", outcome, flush=True)
+
+    def bring_back(self, box: SoundbarBox, links: AudioLinks | None = None) -> str:
+        current = box.audio_links(self.soundbar_name) if links is None else links
+        if not current.is_bonded:
             return "not paired with the box, nothing to do"
-        if self.wait_for_audio(box, SELF_CONNECT_SECONDS):
+        if current.is_connected or current.is_other_connected or self.wait_for_audio(box, SELF_CONNECT_SECONDS):
             return "connected"
+        if not self.is_box_on():
+            return "box turned off meanwhile"
         box.restart_bluetooth()
         if self.wait_for_audio(box, RECONNECT_SECONDS):
             return "connected after a Bluetooth restart"
         if not self.is_box_on():
             return "box turned off meanwhile"
-        if self.last_reset is not None and time.monotonic() - self.last_reset < RESET_COOLDOWN_SECONDS:
+        if self.is_in_cooldown():
             return "silent, already power cycled recently"
         self.last_reset = time.monotonic()
         self.resets_requested += 1
         print("soundbar: silent, power cycle requested", flush=True)
         if self.wait_for_audio(box, POWER_CYCLE_SECONDS):
             return "connected after a power cycle"
+        if not self.is_box_on():
+            return "box turned off meanwhile"
         box.restart_bluetooth()
         if self.wait_for_audio(box, RECONNECT_SECONDS):
             return "connected after a power cycle and a Bluetooth restart"
