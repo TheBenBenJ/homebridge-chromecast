@@ -212,6 +212,9 @@ class FakeBox:
     def connect(self) -> bool:
         return True
 
+    def close(self) -> None:
+        self.is_closed = True
+
     def audio_links(self, _name: str) -> soundbar.AudioLinks:
         is_back = self.restarts >= self.restarts_needed or self.clock[0] >= self.back_at
         return soundbar.AudioLinks(is_connected=is_back, **self.links)
@@ -284,11 +287,32 @@ class SoundbarTest(unittest.TestCase):
             f"=;eth0;IPv4;adb-{host};{box_shell.ADB_SERVICE};local;Android.local;{host};{port};" + '"v=1"'
             for host, port in (("192.0.2.1", 1111), ("192.0.2.2", 2222))
         )
-        for answer, expected in (("ready\n", True), ("adb: device offline\n", False)):
-            replies = [rows, "", "connected to 192.0.2.2:2222", answer]
-            with mock.patch.object(box_shell, "run", side_effect=replies) as run:
-                self.assertEqual(box_shell.BoxShell("192.0.2.2").connect(), expected)
-            self.assertEqual(run.call_args_list[2].args[-2:], ("connect", "192.0.2.2:2222"))
+        with mock.patch.object(
+            box_shell, "run", side_effect=[rows, "", "connected to 192.0.2.2:2222", "ready\n"]
+        ) as run:
+            self.assertTrue(box_shell.BoxShell("192.0.2.2").connect())
+        self.assertEqual(run.call_args_list[2].args[-2:], ("connect", "192.0.2.2:2222"))
+
+    def test_no_connection_is_left_open_for_a_sleep_of_the_box(self):
+        speaker, player, night = FakeBox(self.clock, back_at=0), FakeYouTube(0), NightRestartTest()
+        self.keeper.check(speaker)
+        with mock.patch.object(playback, "time"):
+            playback.Player(player).play(playback.PlaybackRequest(video="abc"))
+        night.setUp()
+        self.addCleanup(night.doCleanups)
+        night.turn_off(night_restart.MAX_TURN_OFFS)
+        self.assertTrue(speaker.is_closed and player.is_closed)
+        self.assertEqual(night.check().method_calls[-1], mock.call.close())
+
+    def test_an_adb_server_stuck_on_a_dead_connection_is_replaced(self):
+        box = box_shell.BoxShell("192.0.2.2")
+        replies = ["", "already connected to 192.0.2.2:2222", "adb: device offline\n", ""]
+        with (
+            mock.patch.object(box_shell.BoxShell, "find_serial", return_value="192.0.2.2:2222"),
+            mock.patch.object(box_shell, "run", side_effect=replies) as run,
+        ):
+            self.assertFalse(box.connect())
+        self.assertEqual(run.call_args.args[-1], "kill-server")
 
 
 class SoundbarTriggerTest(unittest.TestCase):
@@ -352,7 +376,7 @@ class NightRestartTest(unittest.TestCase):
         box = mock.Mock(shell=mock.Mock(side_effect=shell))
         with (
             mock.patch.object(night_restart, "BoxShell", return_value=box),
-            mock.patch.object(night_restart, "wait_for_adb"),
+            mock.patch.object(box_shell, "wait_for_adb"),
             mock.patch.object(night_restart, "kept_awake", mock.MagicMock()),
             mock.patch.object(night_restart, "time", clock),
         ):
@@ -483,6 +507,9 @@ class FakeTiviMate:
     def connect(self) -> bool:
         return True
 
+    def close(self) -> None:
+        self.is_closed = True
+
     def shell(self, command: str) -> str:
         if command.startswith("am start"):
             self.starts += 1
@@ -535,6 +562,9 @@ class FakeYouTube:
 
     def connect(self) -> bool:
         return True
+
+    def close(self) -> None:
+        self.is_closed = True
 
     def shell(self, command: str) -> str:
         if command.startswith("am start"):

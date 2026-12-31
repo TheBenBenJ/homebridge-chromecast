@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from box_shell import ADB_ERRORS, POLL_SECONDS, BoxShell, BoxUnreachableError, wait_for_adb
+from box_shell import ADB_ERRORS, POLL_SECONDS, BoxShell, BoxUnreachableError, connected
 
 SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
@@ -82,13 +82,13 @@ class SoundbarKeeper:
     def check(self, box: SoundbarBox) -> None:
         """Run the whole sequence and print its outcome. Never raises: the bridge must survive a failed check."""
         try:
-            outcome = self.bring_back(box)
+            with connected(box):
+                outcome = self.bring_back(box)
         except (BoxUnreachableError, *ADB_ERRORS) as error:
             outcome = f"check stopped: {error}"
         print("soundbar:", outcome, flush=True)
 
     def bring_back(self, box: SoundbarBox) -> str:
-        wait_for_adb(box)
         links = box.audio_links(self.soundbar_name)
         if not links.is_bonded:
             return "not paired with the box, nothing to do"

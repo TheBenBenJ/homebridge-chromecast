@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
-from box_shell import ADB_ERRORS, POLL_SECONDS, BoxShell, BoxUnreachableError, wait_for_adb
+from box_shell import ADB_ERRORS, POLL_SECONDS, BoxShell, BoxUnreachableError, connected
 from wake_on_lan import kept_awake
 
 ADB_SOCKET = Path.home() / ".homebridge/chromecast/adb-restart.sock"  # one adb server per user of the box
@@ -103,7 +103,9 @@ class NightRestarter:
         self.is_working = True
         try:
             with kept_awake(self.mac):
-                outcome = self.work(self.reach_box(), is_due)
+                box = self.find_box()
+                with connected(box):
+                    outcome = self.work(box, is_due)
         except (BoxUnreachableError, *ADB_ERRORS) as error:
             outcome = f"not finished: {error}"
         finally:
@@ -122,13 +124,11 @@ class NightRestarter:
             return "HDMI-CEC back on"
         return self.restart(box) if was_off else "not done: the box is on"
 
-    def reach_box(self) -> BoxShell:
+    def find_box(self) -> BoxShell:
         host = self.find_host()
         if not host:
             raise BoxUnreachableError("the box does not answer")
-        box = BoxShell(host, ADB_SOCKET)
-        wait_for_adb(box)
-        return box
+        return BoxShell(host, ADB_SOCKET)
 
     def restart(self, box: BoxShell) -> str:
         uptime = read_uptime(box)
