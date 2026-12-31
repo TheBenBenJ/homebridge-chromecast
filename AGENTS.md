@@ -13,6 +13,7 @@ Quick reference for coding agents working in this repository. Rules: [`CLAUDE.md
 | `bridge/box_shell.py` | adb shell of the box (private adb server, current port found through avahi). |
 | `bridge/playback.py` | `POST /lancer`: starts a YouTube video or a TiviMate channel, reading the screen on the way. |
 | `bridge/soundbar.py` | Brings the box's Bluetooth soundbar back at power on, over adb; asks the plugin for a power cycle as last resort. |
+| `bridge/soundbar_pairing.py` | Confirms the soundbar's pairing dialog and re-pairs it through `AddAccessoryActivity` when unbonded. |
 | `bridge/night_restart.py` | Counts the times the box is turned off and restarts it by night, before its firmware shuts it down. |
 | `bridge/requirements.txt` | Pinned Python dependencies of the bridge. |
 | `config.schema.json` | Settings shown in the Homebridge UI. |

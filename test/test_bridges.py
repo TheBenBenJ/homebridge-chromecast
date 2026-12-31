@@ -20,6 +20,7 @@ import box_shell  # noqa: E402
 import night_restart  # noqa: E402
 import playback  # noqa: E402
 import soundbar  # noqa: E402
+import soundbar_pairing  # noqa: E402
 import wake_on_lan  # noqa: E402
 
 
@@ -210,6 +211,11 @@ class FakeBox:
         self.restarts = 0
         self.failures: list[soundbar.datetime] = []
         self.box_now: soundbar.datetime | None = None
+        self.commands: list[str] = []
+
+    def shell(self, command: str) -> str:
+        self.commands.append(command)
+        return ""
 
     def connect(self) -> bool:
         return True
@@ -235,7 +241,7 @@ class SoundbarTest(unittest.TestCase):
     def setUp(self):
         self.clock = [1000.0]
         fake_time = mock.Mock(monotonic=lambda: self.clock[0], sleep=self.advance)
-        for module in (soundbar, box_shell):
+        for module in (soundbar, soundbar_pairing, box_shell):
             patcher = mock.patch.object(module, "time", fake_time)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -267,8 +273,109 @@ class SoundbarTest(unittest.TestCase):
     def test_headphones_are_left_alone(self):
         self.assertEqual(self.bring_back(is_other_connected=True)[1:], (0, 0))
 
-    def test_an_unpaired_soundbar_is_never_power_cycled(self):
-        self.assertEqual(self.bring_back(is_bonded=False)[1:], (0, 0))
+    def test_an_unpaired_soundbar_with_headphones_is_left_alone(self):
+        self.assertEqual(self.bring_back(is_bonded=False, is_other_connected=True), ("connected", 0, 0))
+
+    def test_an_unpaired_soundbar_is_paired_or_power_cycled_then_paired(self):
+        with (
+            mock.patch.object(soundbar, "pair_soundbar", return_value=True),
+            mock.patch("builtins.print"),
+        ):
+            bar = FakeBox(self.clock, is_bonded=False, back_at=0)
+            self.assertEqual(self.keeper.bring_back(bar), "paired and connected")
+            self.assertEqual(self.keeper.resets_requested, 0)
+        with (
+            mock.patch.object(soundbar, "pair_soundbar", side_effect=[False, True]),
+            mock.patch("builtins.print"),
+        ):
+            bar = FakeBox(self.clock, is_bonded=False, back_at=0)
+            self.assertEqual(self.keeper.bring_back(bar), "paired and connected after a power cycle")
+            self.assertEqual(self.keeper.resets_requested, 1)
+        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        with (
+            mock.patch.object(soundbar, "pair_soundbar", side_effect=[False, False]),
+            mock.patch("builtins.print"),
+        ):
+            bar = FakeBox(self.clock, is_bonded=False)
+            self.assertEqual(self.keeper.bring_back(bar), "not paired: soundbar not found after a power cycle")
+            self.assertEqual(self.keeper.resets_requested, 2)
+
+    def test_pairing_list_and_dialog_xml_match_only_the_soundbar(self):
+        name = f"{SOUNDBAR}(01)"
+        list_xml = (
+            f'<hierarchy><node resource-id="android:id/title" text="{name}" bounds="[1304,20][1491,58]"/>'
+            '<node resource-id="android:id/summary" text="00:11:22:33:44:55" bounds="[1304,66][1484,99]"/></hierarchy>'
+        )
+        self.assertEqual(soundbar_pairing.find_device_tap(list_xml, SOUNDBAR), (1397, 39))
+        self.assertIsNone(soundbar_pairing.find_device_tap(list_xml, "Other bar"))
+        dialog_xml = (
+            '<hierarchy><node resource-id="com.android.tv.settings:id/pairing_instructions" '
+            f'text="De\xa0: {name}\nAssocier l\'appareil avec cet appareil\xa0?"/>'
+            '<node resource-id="com.android.tv.settings:id/action_title" text="Associer" '
+            'bounds="[1216,515][1357,564]"/>'
+            '<node resource-id="com.android.tv.settings:id/action_title" text="Annuler" '
+            'bounds="[1216,643][1339,692]"/></hierarchy>'
+        )
+        self.assertEqual(soundbar_pairing.find_pair_confirm_tap(dialog_xml, SOUNDBAR), (1286, 539))
+        self.assertIsNone(soundbar_pairing.find_pair_confirm_tap(dialog_xml, "Other bar"))
+        self.assertEqual(
+            soundbar_pairing.find_pair_confirm_tap(dialog_xml.replace("Associer", "Pair"), SOUNDBAR), (1286, 539)
+        )
+        reversed_xml = dialog_xml.replace("Associer", "TEMP").replace("Annuler", "Associer").replace("TEMP", "Annuler")
+        self.assertEqual(soundbar_pairing.find_pair_confirm_tap(reversed_xml, SOUNDBAR), (1277, 667))
+
+    def test_pair_soundbar_selects_confirms_and_backs_out_when_missing(self):
+        name = f"{SOUNDBAR}(01)"
+        list_xml = (
+            f'<hierarchy><node resource-id="android:id/title" text="{name}" bounds="[10,20][30,40]"/></hierarchy>'
+        )
+        dialog_xml = (
+            f'<hierarchy><node resource-id="com.android.tv.settings:id/pairing_instructions" text="{name}"/>'
+            '<node resource-id="com.android.tv.settings:id/action_title" text="Associer" '
+            'bounds="[100,200][300,240]"/></hierarchy>'
+        )
+        script = iter(
+            [
+                "",  # am start
+                "topResumedActivity=com.android.tv.settings/.accessories.AddAccessoryActivity",
+                list_xml,
+                "",  # tap device
+                "topResumedActivity=com.android.tv.settings/.accessories.BluetoothPairingDialog",
+                dialog_xml,
+                "",  # tap Associer
+            ]
+        )
+        bar = FakeBox(self.clock)
+        bar.shell = mock.Mock(side_effect=lambda _cmd: next(script, ""))
+        bonded = iter([False, True])
+        self.assertTrue(soundbar_pairing.pair_soundbar(bar, SOUNDBAR, lambda: True, lambda: next(bonded, True)))
+        self.assertIn(mock.call("input tap 20 30"), bar.shell.call_args_list)
+        self.assertIn(mock.call("input tap 200 220"), bar.shell.call_args_list)
+        absent = FakeBox(self.clock)
+        absent.shell = mock.Mock(
+            return_value="topResumedActivity=com.android.tv.settings/.accessories.AddAccessoryActivity"
+        )
+        self.assertFalse(soundbar_pairing.pair_soundbar(absent, SOUNDBAR, lambda: True, lambda: False, scan_seconds=1))
+        self.assertIn(mock.call("input keyevent BACK"), absent.shell.call_args_list)
+
+    def test_wait_for_audio_confirms_a_pairing_dialog_for_the_soundbar(self):
+        name = f"{SOUNDBAR}(01)"
+        dialog_xml = (
+            f'<hierarchy><node resource-id="com.android.tv.settings:id/pairing_instructions" text="{name}"/>'
+            '<node resource-id="com.android.tv.settings:id/action_title" text="Associer" '
+            'bounds="[100,200][300,240]"/></hierarchy>'
+        )
+        bar = FakeBox(self.clock, back_at=1002)
+        replies = iter(
+            [
+                "topResumedActivity=com.android.tv.settings/.accessories.BluetoothPairingDialog",
+                dialog_xml,
+                "",
+            ]
+        )
+        bar.shell = mock.Mock(side_effect=lambda _cmd: next(replies, ""))
+        self.assertTrue(self.keeper.wait_for_audio(bar, 10))
+        self.assertIn(mock.call("input tap 200 220"), bar.shell.call_args_list)
 
     def test_a_bluetooth_restart_comes_before_the_power_cycle(self):
         self.assertEqual(self.bring_back(restarts_needed=1), ("connected after a Bluetooth restart", 1, 0))
@@ -287,11 +394,9 @@ class SoundbarTest(unittest.TestCase):
         healthy = FakeBox(self.clock, back_at=0)
         dropped = FakeBox(self.clock)
         headphones = FakeBox(self.clock, is_other_connected=True)
-        unpaired = FakeBox(self.clock, is_bonded=False)
         with mock.patch("builtins.print") as printed:
             self.keeper.recheck(healthy)
             self.keeper.recheck(headphones)
-            self.keeper.recheck(unpaired)
             self.is_on = False
             self.keeper.recheck(dropped)
             self.assertEqual(dropped.restarts, 0)
@@ -304,7 +409,7 @@ class SoundbarTest(unittest.TestCase):
             self.advance(soundbar.RESET_COOLDOWN_SECONDS)
             self.keeper.recheck(dropped)
             self.assertEqual((dropped.restarts, self.keeper.resets_requested), (4, 2))
-        self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed and unpaired.is_closed)
+        self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed)
         broken = mock.Mock(connect=mock.Mock(return_value=False))
         self.advance(soundbar.RESET_COOLDOWN_SECONDS)
         with mock.patch("builtins.print") as printed:
