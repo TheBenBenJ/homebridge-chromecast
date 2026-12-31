@@ -121,6 +121,8 @@ venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC 
 3. Still silent: one power cycle is requested, at most one every 10 minutes. The plugin logs
    `Soundbar power cycle requested`; a homebridge-dummy switch with a `LOG` condition on that line can then drive a
    smart plug, through a HomeKit automation.
+4. If the soundbar asks to pair again after a restart, its `Associer`/`Pair` prompt is confirmed automatically; if the
+   box lost the bond altogether, the bridge opens `AddAccessoryActivity`, power cycles once if needed, and pairs it.
 
 It needs `adb` and `avahi-browse` on the host, and wireless debugging on the box, paired once with the account that
 runs the bridge (developer options, pair with a code):
