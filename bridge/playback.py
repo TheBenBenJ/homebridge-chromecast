@@ -14,7 +14,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from box_shell import ADB_ERRORS, BoxShell, BoxUnreachableError, wait_for_adb
+from box_shell import ADB_ERRORS, BoxShell, BoxUnreachableError, connected
 
 ADB_SOCKET = Path.home() / ".homebridge/chromecast/adb-playback.sock"  # not the soundbar check's, which runs meanwhile
 
@@ -152,13 +152,13 @@ class Player:
     def play(self, request: PlaybackRequest) -> None:
         """Start the request and print the outcome. Never raises: the bridge must survive a failed launch."""
         try:
-            wait_for_adb(self.box)
-            self.press("WAKEUP")  # without effect on a box that is on, unlike the power key
-            if request.video:
-                self.prepare_youtube(request.start_at)
-                self.open_video(request.video)
-            elif request.channel:
-                self.open_channel(request.channel)
+            with connected(self.box):
+                self.press("WAKEUP")  # without effect on a box that is on, unlike the power key
+                if request.video:
+                    self.prepare_youtube(request.start_at)
+                    self.open_video(request.video)
+                elif request.channel:
+                    self.open_channel(request.channel)
             outcome = "started"
         except (PlaybackError, BoxUnreachableError, *ADB_ERRORS) as error:
             outcome = f"failed: {error}"

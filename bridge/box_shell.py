@@ -6,6 +6,8 @@ private socket: on a TCP port, any local account would get a shell on the box.
 
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,12 +53,23 @@ class BoxShell:
         return None
 
     def connect(self) -> bool:
+        """True once a command goes through, whatever adb says of the connection (see `connected`)."""
         serial = self.find_serial()
         if not serial:
             return False
         self.adb("disconnect", serial)  # adb keeps a dead connection as "device" after a sleep
         self.serial = serial
-        return "connected to" in self.adb("connect", serial)
+        if "connected to" not in self.adb("connect", serial):
+            return False
+        is_ready = self.shell("echo ready").strip().endswith("ready")
+        if not is_ready:
+            with suppress(subprocess.TimeoutExpired):  # a stuck server stops, but late
+                self.adb("kill-server")
+        return is_ready
+
+    def close(self) -> None:
+        with suppress(*ADB_ERRORS):
+            self.adb("disconnect", self.serial)
 
     def shell(self, command: str) -> str:
         return self.adb("-s", self.serial, "shell", command)
@@ -68,3 +81,16 @@ def wait_for_adb(box: BoxShell) -> None:
         if time.monotonic() >= deadline:
             raise BoxUnreachableError("adb refused (wireless debugging off, or pairing lost)")
         time.sleep(POLL_SECONDS)
+
+
+@contextmanager
+def connected(box: BoxShell) -> Iterator[None]:
+    """Hold the adb connection for a `with` block, and close it before the box sleeps.
+
+    Left open during a sleep, it stays "already connected" to a device offline, and no new one can be made.
+    """
+    wait_for_adb(box)
+    try:
+        yield
+    finally:
+        box.close()
