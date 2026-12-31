@@ -208,6 +208,8 @@ class FakeBox:
         self.clock, self.restarts_needed, self.back_at = clock, restarts_needed, back_at
         self.links = {"is_bonded": True, "is_other_connected": False} | links
         self.restarts = 0
+        self.failures: list[soundbar.datetime] = []
+        self.box_now: soundbar.datetime | None = None
 
     def connect(self) -> bool:
         return True
@@ -218,6 +220,12 @@ class FakeBox:
     def audio_links(self, _name: str) -> soundbar.AudioLinks:
         is_back = self.restarts >= self.restarts_needed or self.clock[0] >= self.back_at
         return soundbar.AudioLinks(is_connected=is_back, **self.links)
+
+    def recent_start_failures(self, after: soundbar.datetime | None = None) -> list[soundbar.datetime]:
+        return [stamp for stamp in self.failures if after is None or stamp > after]
+
+    def now(self) -> soundbar.datetime | None:
+        return self.box_now
 
     def restart_bluetooth(self) -> None:
         self.restarts += 1
@@ -310,6 +318,57 @@ class SoundbarTest(unittest.TestCase):
         with mock.patch.object(dropped, "connect") as connect:
             self.keeper.recheck(dropped)
             self.assertFalse(connect.called)
+
+    def test_start_failures_are_parsed_across_the_year_boundary(self):
+        log = "\n".join(
+            [
+                "2027-01-01 00:00:10",
+                "12-31 23:59:10.100 1 1 E droid.bluetooth: btif_a2dp_on_started: "
+                "peer xx:xx:xx:xx:44:ad A2DP start request failed: status = 1",  # too old (60 s)
+                "12-31 23:59:40.100 1 1 E droid.bluetooth: btif_a2dp_on_started: "
+                "peer xx:xx:xx:xx:44:ad A2DP start request failed: status = 1",
+                "12-31 23:59:55.100 1 1 E droid.bluetooth: btif_a2dp_on_started: "
+                "peer xx:xx:xx:xx:99:99 A2DP start request failed: status = 1",  # other device
+                "01-01 00:00:05.100 1 1 E droid.bluetooth: btif_a2dp_on_started: "
+                "peer xx:xx:xx:xx:44:ad A2DP start request failed: status = 1",
+            ]
+        )
+        found = soundbar.parse_start_failures(log, {"44:AD"})
+        self.assertEqual(found, [soundbar.datetime(2026, 12, 31, 23, 59, 40), soundbar.datetime(2027, 1, 1, 0, 0, 5)])
+        self.assertEqual(
+            soundbar.parse_start_failures(log, {"44:AD"}, after=soundbar.datetime(2026, 12, 31, 23, 59, 40)),
+            [soundbar.datetime(2027, 1, 1, 0, 0, 5)],
+        )
+        self.assertEqual(soundbar.parse_start_failures("bad date", {"44:AD"}), [])
+
+    def test_a_connected_but_frozen_soundbar_is_power_cycled(self):
+        t1 = soundbar.datetime(2026, 12, 31, 2, 5, 48)
+        t2 = soundbar.datetime(2026, 12, 31, 2, 6, 3)
+        frozen = FakeBox(self.clock, back_at=0)
+        frozen.failures = [t1]
+        with mock.patch("builtins.print") as printed:
+            self.keeper.recheck(frozen)  # single glitch ignored
+            self.assertEqual((frozen.restarts, self.keeper.resets_requested, printed.call_count), (0, 0, 0))
+            frozen.failures = [t1, t2]
+            frozen.box_now = soundbar.datetime(2026, 12, 31, 2, 6, 40)
+            self.keeper.recheck(frozen)
+        self.assertEqual((frozen.restarts, self.keeper.resets_requested), (1, 1))
+        self.assertEqual(self.keeper.failures_after, frozen.box_now)
+        self.assertEqual(self.clock[0], 1000.0 + soundbar.POWER_CYCLE_SECONDS)
+        # Old failures (and failures emitted during the cut window) do not trigger a second reset after cooldown.
+        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        with mock.patch("builtins.print") as printed:
+            self.keeper.recheck(frozen)
+            self.assertEqual((frozen.restarts, self.keeper.resets_requested, printed.call_count), (1, 1, 0))
+
+    def test_a_frozen_soundbar_still_failing_after_reset_is_reported(self):
+        t1 = soundbar.datetime(2026, 12, 31, 2, 5, 48)
+        t2 = soundbar.datetime(2026, 12, 31, 2, 6, 3)
+        frozen = FakeBox(self.clock, back_at=0)
+        frozen.failures = [t1, t2, soundbar.datetime(2026, 12, 31, 2, 7, 10), soundbar.datetime(2026, 12, 31, 2, 7, 25)]
+        frozen.box_now = soundbar.datetime(2026, 12, 31, 2, 6, 40)
+        with mock.patch("builtins.print"):
+            self.assertEqual(self.keeper.bring_back(frozen), "still failing to start after a power cycle")
 
     def test_a_failed_check_never_raises(self):
         box = mock.Mock(connect=mock.Mock(return_value=False))

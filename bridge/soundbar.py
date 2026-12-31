@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from box_shell import ADB_ERRORS, POLL_SECONDS, BoxShell, BoxUnreachableError, connected
 
@@ -20,12 +21,22 @@ RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
 RESET_COOLDOWN_SECONDS = 600  # a soundbar unplugged on purpose is not power cycled at every wake-up
 RECHECK_SECONDS = 30  # catches a soundbar that drops after the box woke up
+START_FAILURE_WINDOW_SECONDS = 45
+CLOCK_SKEW_SECONDS = 5  # logcat timestamps can fall just after `date` ran
+MIN_START_FAILURES = 2  # one glitch is ignored; a frozen soundbar fails every 15 s
 
 BONDED_DEVICE = re.compile(r"^\s+(?P<address>(?:[0-9A-F]{2}:){5}[0-9A-F]{2}) \[[^]]*\] (?P<name>.+?)\s*$", re.M)
 # dumpsys hides the start of the addresses here: XX:XX:XX:XX:44:AD.
 AUDIO_LINK = re.compile(
     r"=== A2dpStateMachine for (?P<address>\S+)(?: \(Active\))? ===.*?mConnectionState: (?P<state>\w+)", re.S | re.I
 )
+# A frozen soundbar keeps the link open yet rejects AVDTP START with "status = 1" every 15 s.
+START_FAILURE = re.compile(
+    r"^(?P<stamp>\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+ .*?"
+    r"peer \S*(?P<suffix>[0-9a-f]{2}:[0-9a-f]{2}) A2DP start request failed",
+    re.M | re.I,
+)
+START_FAILURE_CMD = "date '+%Y-%m-%d %H:%M:%S'; logcat -d -s droid.bluetooth:E"
 VISIBLE_ADDRESS_CHARS = 5
 
 BLUETOOTH_RESTART = (
@@ -43,13 +54,17 @@ class AudioLinks:
     is_other_connected: bool  # another audio device is, headphones for example
 
 
-def parse_audio_links(dump: str, soundbar_name: str) -> AudioLinks:
-    """Read the state of the soundbar, whose Bluetooth name starts with `soundbar_name`."""
-    suffixes = {
+def parse_bonded_suffixes(dump: str, soundbar_name: str) -> set[str]:
+    return {
         device["address"][-VISIBLE_ADDRESS_CHARS:]
         for device in BONDED_DEVICE.finditer(dump)
         if device["name"].startswith(soundbar_name)
     }
+
+
+def parse_audio_links(dump: str, soundbar_name: str) -> AudioLinks:
+    """Read the state of the soundbar, whose Bluetooth name starts with `soundbar_name`."""
+    suffixes = parse_bonded_suffixes(dump, soundbar_name)
     connected = {
         link["address"][-VISIBLE_ADDRESS_CHARS:]
         for link in AUDIO_LINK.finditer(dump)
@@ -58,15 +73,60 @@ def parse_audio_links(dump: str, soundbar_name: str) -> AudioLinks:
     return AudioLinks(bool(suffixes), bool(suffixes & connected), bool(connected - suffixes))
 
 
+def parse_box_time(text: str) -> datetime | None:
+    first = text.splitlines()[0].strip() if text.strip() else ""
+    try:
+        return datetime.strptime(first, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def parse_log_time(stamp: str, box_now: datetime) -> datetime:
+    """Attach the box's year to a logcat `MM-DD HH:MM:SS` timestamp, including across a year boundary."""
+    month, day = int(stamp[:2]), int(stamp[3:5])
+    hour, minute, second = int(stamp[6:8]), int(stamp[9:11]), int(stamp[12:14])
+    year = box_now.year - 1 if month == 12 and box_now.month == 1 else box_now.year
+    return datetime(year, month, day, hour, minute, second)
+
+
+def parse_start_failures(output: str, suffixes: set[str], after: datetime | None = None) -> list[datetime]:
+    """Recent `A2DP start request failed` timestamps for `suffixes`, strictly newer than `after`."""
+    box_now = parse_box_time(output)
+    if box_now is None or not suffixes:
+        return []
+    wanted = {suffix.lower() for suffix in suffixes}
+    cutoff = box_now - timedelta(seconds=START_FAILURE_WINDOW_SECONDS)
+    ceiling = box_now + timedelta(seconds=CLOCK_SKEW_SECONDS)
+    found = [
+        stamp
+        for match in START_FAILURE.finditer(output)
+        if match["suffix"].lower() in wanted
+        and cutoff <= (stamp := parse_log_time(match["stamp"], box_now)) <= ceiling
+        and (after is None or stamp > after)
+    ]
+    return sorted(found)
+
+
 @dataclass(slots=True)
 class SoundbarBox(BoxShell):
     """The box, seen from its Bluetooth audio."""
+
+    soundbar_suffixes: set[str] = field(default_factory=set)
 
     def audio_links(self, soundbar_name: str) -> AudioLinks:
         dump = self.shell("dumpsys bluetooth_manager")
         if "Bluetooth Status" not in dump:
             raise BoxUnreachableError("no Bluetooth state over adb")
+        self.soundbar_suffixes = parse_bonded_suffixes(dump, soundbar_name)
         return parse_audio_links(dump, soundbar_name)
+
+    def recent_start_failures(self, after: datetime | None = None) -> list[datetime]:
+        if not self.soundbar_suffixes:
+            return []
+        return parse_start_failures(self.shell(START_FAILURE_CMD), self.soundbar_suffixes, after)
+
+    def now(self) -> datetime | None:
+        return parse_box_time(self.shell("date '+%Y-%m-%d %H:%M:%S'"))
 
     def restart_bluetooth(self) -> None:
         self.shell(BLUETOOTH_RESTART)
@@ -80,9 +140,15 @@ class SoundbarKeeper:
     is_box_on: Callable[[], bool]
     resets_requested: int = 0  # read by the plugin through GET /etat, which power cycles the soundbar when it grows
     last_reset: float | None = field(default=None)
+    failures_after: datetime | None = field(default=None)
 
     def is_in_cooldown(self) -> bool:
         return self.last_reset is not None and time.monotonic() - self.last_reset < RESET_COOLDOWN_SECONDS
+
+    def request_reset(self, message: str) -> None:
+        self.last_reset = time.monotonic()
+        self.resets_requested += 1
+        print(message, flush=True)
 
     def check(self, box: SoundbarBox) -> None:
         """Run the whole sequence and print its outcome. Never raises: the bridge must survive a failed check."""
@@ -94,24 +160,50 @@ class SoundbarKeeper:
         print("soundbar:", outcome, flush=True)
 
     def recheck(self, box: SoundbarBox) -> None:
-        """Watch for a drop while the box stays on; silent when all is well or after a recent power cycle."""
+        """Watch for a drop or frozen stream while the box stays on; silent when all is well or in cooldown."""
         if not self.is_box_on() or self.is_in_cooldown():
             return
         try:
             with connected(box):
                 links = box.audio_links(self.soundbar_name)
-                if not links.is_bonded or links.is_connected or links.is_other_connected:
+                if not links.is_bonded or links.is_other_connected:
+                    return
+                if links.is_connected and len(box.recent_start_failures(self.failures_after)) < MIN_START_FAILURES:
                     return
                 outcome = self.bring_back(box, links)
         except (BoxUnreachableError, *ADB_ERRORS):
             return
         print("soundbar:", outcome, flush=True)
 
+    def reset_frozen(self, box: SoundbarBox, latest_failure: datetime) -> str:
+        """Power cycle a soundbar that stays connected yet keeps rejecting A2DP starts."""
+        if not self.is_box_on():
+            return "box turned off meanwhile"
+        if self.is_in_cooldown():
+            return "failing to start, already power cycled recently"
+        self.failures_after = latest_failure
+        self.request_reset("soundbar: connected but A2DP start failed, power cycle requested")
+        time.sleep(POWER_CYCLE_SECONDS)  # wait until the plug actually cut and restarted the soundbar
+        self.failures_after = box.now() or latest_failure
+        if not self.is_box_on():
+            return "box turned off meanwhile"
+        box.restart_bluetooth()
+        if not self.wait_for_audio(box, RECONNECT_SECONDS):
+            return "still silent after a power cycle"
+        if len(box.recent_start_failures(self.failures_after)) >= MIN_START_FAILURES:
+            return "still failing to start after a power cycle"
+        return "connected after a power cycle"
+
     def bring_back(self, box: SoundbarBox, links: AudioLinks | None = None) -> str:
         current = box.audio_links(self.soundbar_name) if links is None else links
         if not current.is_bonded:
             return "not paired with the box, nothing to do"
-        if current.is_connected or current.is_other_connected or self.wait_for_audio(box, SELF_CONNECT_SECONDS):
+        if current.is_connected:
+            failures = box.recent_start_failures(self.failures_after)
+            if len(failures) >= MIN_START_FAILURES:
+                return self.reset_frozen(box, failures[-1])
+            return "connected"
+        if current.is_other_connected or self.wait_for_audio(box, SELF_CONNECT_SECONDS):
             return "connected"
         if not self.is_box_on():
             return "box turned off meanwhile"
@@ -122,9 +214,7 @@ class SoundbarKeeper:
             return "box turned off meanwhile"
         if self.is_in_cooldown():
             return "silent, already power cycled recently"
-        self.last_reset = time.monotonic()
-        self.resets_requested += 1
-        print("soundbar: silent, power cycle requested", flush=True)
+        self.request_reset("soundbar: silent, power cycle requested")
         if self.wait_for_audio(box, POWER_CYCLE_SECONDS):
             return "connected after a power cycle"
         if not self.is_box_on():
