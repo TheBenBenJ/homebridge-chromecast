@@ -20,7 +20,7 @@ from soundbar_pairing import PAIR_POLL_SECONDS, confirm_pairing_dialog, pair_sou
 SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
-MAX_RESETS = 3  # no cooldown: retry right away, then stop until recovery or the next power on
+MAX_RESETS = 5  # no cooldown: retry right away, then stop until recovery or the next power on
 RECHECK_SECONDS = 30  # catches a soundbar that drops after the box woke up
 START_FAILURE_WINDOW_SECONDS = 45
 CLOCK_SKEW_SECONDS = 5  # logcat timestamps can fall just after `date` ran
