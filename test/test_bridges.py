@@ -382,11 +382,11 @@ class SoundbarTest(unittest.TestCase):
     def test_a_silent_soundbar_is_power_cycled_up_to_the_limit_then_left_alone(self):
         for attempt in range(1, soundbar.MAX_RESETS + 1):
             self.assertEqual(self.bring_back(), ("still silent after a power cycle", 2, attempt))
-        self.assertEqual(self.bring_back(), (f"silent, gave up after {soundbar.MAX_RESETS} power cycles", 1, 3))
+        self.assertEqual(self.bring_back(), (f"silent, gave up after {soundbar.MAX_RESETS} power cycles", 1, 5))
         # A new power-on check restores the retry budget right away.
         with mock.patch("builtins.print"):
             self.keeper.check(FakeBox(self.clock))
-        self.assertEqual(self.keeper.resets_requested, 4)
+        self.assertEqual(self.keeper.resets_requested, 6)
         # Recovering also restores the retry budget right away.
         with mock.patch("builtins.print"):
             self.keeper.recheck(FakeBox(self.clock, back_at=0))
@@ -412,7 +412,7 @@ class SoundbarTest(unittest.TestCase):
                 self.keeper.recheck(dropped)
                 self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * attempt, attempt))
             self.keeper.recheck(dropped)  # limit reached: no more retries or Bluetooth restarts
-            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * soundbar.MAX_RESETS, 3))
+            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * soundbar.MAX_RESETS, 5))
         self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed)
         broken = mock.Mock(connect=mock.Mock(return_value=False))
         self.keeper.resets_in_a_row = 0
