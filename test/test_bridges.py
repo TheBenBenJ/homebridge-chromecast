@@ -291,7 +291,6 @@ class SoundbarTest(unittest.TestCase):
             bar = FakeBox(self.clock, is_bonded=False, back_at=0)
             self.assertEqual(self.keeper.bring_back(bar), "paired and connected after a power cycle")
             self.assertEqual(self.keeper.resets_requested, 1)
-        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
         with (
             mock.patch.object(soundbar, "pair_soundbar", side_effect=[False, False]),
             mock.patch("builtins.print"),
@@ -380,11 +379,18 @@ class SoundbarTest(unittest.TestCase):
     def test_a_bluetooth_restart_comes_before_the_power_cycle(self):
         self.assertEqual(self.bring_back(restarts_needed=1), ("connected after a Bluetooth restart", 1, 0))
 
-    def test_a_silent_soundbar_is_power_cycled_once_then_left_alone_for_a_while(self):
-        self.assertEqual(self.bring_back(), ("still silent after a power cycle", 2, 1))
-        self.assertEqual(self.bring_back(), ("silent, already power cycled recently", 1, 1))
-        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
-        self.assertEqual(self.bring_back()[2], 2)
+    def test_a_silent_soundbar_is_power_cycled_up_to_the_limit_then_left_alone(self):
+        for attempt in range(1, soundbar.MAX_RESETS + 1):
+            self.assertEqual(self.bring_back(), ("still silent after a power cycle", 2, attempt))
+        self.assertEqual(self.bring_back(), (f"silent, gave up after {soundbar.MAX_RESETS} power cycles", 1, 3))
+        # A new power-on check restores the retry budget right away.
+        with mock.patch("builtins.print"):
+            self.keeper.check(FakeBox(self.clock))
+        self.assertEqual(self.keeper.resets_requested, 4)
+        # Recovering also restores the retry budget right away.
+        with mock.patch("builtins.print"):
+            self.keeper.recheck(FakeBox(self.clock, back_at=0))
+        self.assertEqual(self.keeper.resets_in_a_row, 0)
 
     def test_no_power_cycle_once_the_box_is_off(self):
         self.is_on = False
@@ -402,24 +408,23 @@ class SoundbarTest(unittest.TestCase):
             self.assertEqual(dropped.restarts, 0)
             self.is_on = True
             self.assertEqual(printed.call_count, 0)
-            self.keeper.recheck(dropped)
-            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2, 1))
-            self.keeper.recheck(dropped)  # inside cooldown: no Bluetooth restart spam
-            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2, 1))
-            self.advance(soundbar.RESET_COOLDOWN_SECONDS)
-            self.keeper.recheck(dropped)
-            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (4, 2))
+            for attempt in range(1, soundbar.MAX_RESETS + 1):
+                self.keeper.recheck(dropped)
+                self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * attempt, attempt))
+            self.keeper.recheck(dropped)  # limit reached: no more retries or Bluetooth restarts
+            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * soundbar.MAX_RESETS, 3))
         self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed)
         broken = mock.Mock(connect=mock.Mock(return_value=False))
-        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        self.keeper.resets_in_a_row = 0
         with mock.patch("builtins.print") as printed:
             self.keeper.recheck(broken)
             self.assertEqual(printed.call_count, 0)
 
-    def test_a_recheck_never_touches_a_box_during_cooldown(self):
+    def test_a_recheck_never_touches_a_box_after_the_reset_limit(self):
         dropped = FakeBox(self.clock)
         with mock.patch("builtins.print"):
-            self.keeper.recheck(dropped)
+            for _ in range(soundbar.MAX_RESETS):
+                self.keeper.recheck(dropped)
         with mock.patch.object(dropped, "connect") as connect:
             self.keeper.recheck(dropped)
             self.assertFalse(connect.called)
@@ -460,8 +465,7 @@ class SoundbarTest(unittest.TestCase):
         self.assertEqual((frozen.restarts, self.keeper.resets_requested), (1, 1))
         self.assertEqual(self.keeper.failures_after, frozen.box_now)
         self.assertEqual(self.clock[0], 1000.0 + soundbar.POWER_CYCLE_SECONDS)
-        # Old failures (and failures emitted during the cut window) do not trigger a second reset after cooldown.
-        self.advance(soundbar.RESET_COOLDOWN_SECONDS)
+        # Old failures (and failures emitted during the cut window) do not trigger a second reset.
         with mock.patch("builtins.print") as printed:
             self.keeper.recheck(frozen)
             self.assertEqual((frozen.restarts, self.keeper.resets_requested, printed.call_count), (1, 1, 0))

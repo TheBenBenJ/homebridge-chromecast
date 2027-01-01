@@ -20,7 +20,7 @@ from soundbar_pairing import PAIR_POLL_SECONDS, confirm_pairing_dialog, pair_sou
 SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
-RESET_COOLDOWN_SECONDS = 600  # a soundbar unplugged on purpose is not power cycled at every wake-up
+MAX_RESETS = 3  # no cooldown: retry right away, then stop until recovery or the next power on
 RECHECK_SECONDS = 30  # catches a soundbar that drops after the box woke up
 START_FAILURE_WINDOW_SECONDS = 45
 CLOCK_SKEW_SECONDS = 5  # logcat timestamps can fall just after `date` ran
@@ -140,19 +140,20 @@ class SoundbarKeeper:
     soundbar_name: str
     is_box_on: Callable[[], bool]
     resets_requested: int = 0  # read by the plugin through GET /etat, which power cycles the soundbar when it grows
-    last_reset: float | None = field(default=None)
+    resets_in_a_row: int = 0
     failures_after: datetime | None = field(default=None)
 
-    def is_in_cooldown(self) -> bool:
-        return self.last_reset is not None and time.monotonic() - self.last_reset < RESET_COOLDOWN_SECONDS
+    def has_resets_left(self) -> bool:
+        return self.resets_in_a_row < MAX_RESETS
 
     def request_reset(self, message: str) -> None:
-        self.last_reset = time.monotonic()
+        self.resets_in_a_row += 1
         self.resets_requested += 1
         print(message, flush=True)
 
     def check(self, box: SoundbarBox) -> None:
         """Run the whole sequence and print its outcome. Never raises: the bridge must survive a failed check."""
+        self.resets_in_a_row = 0
         try:
             with connected(box):
                 outcome = self.bring_back(box)
@@ -161,8 +162,8 @@ class SoundbarKeeper:
         print("soundbar:", outcome, flush=True)
 
     def recheck(self, box: SoundbarBox) -> None:
-        """Watch for a drop or frozen stream while the box stays on; silent when all is well or in cooldown."""
-        if not self.is_box_on() or self.is_in_cooldown():
+        """Watch for a drop or frozen stream while the box stays on; silent when healthy or after MAX_RESETS."""
+        if not self.is_box_on() or not self.has_resets_left():
             return
         try:
             with connected(box):
@@ -170,6 +171,7 @@ class SoundbarKeeper:
                 if links.is_other_connected:
                     return
                 if links.is_connected and len(box.recent_start_failures(self.failures_after)) < MIN_START_FAILURES:
+                    self.resets_in_a_row = 0
                     return
                 outcome = self.bring_back(box, links)
         except (BoxUnreachableError, *ADB_ERRORS):
@@ -180,8 +182,8 @@ class SoundbarKeeper:
         """Scan and pair an unbonded soundbar, power cycling it once if it is not yet discoverable."""
         if not self.is_box_on():
             return "box turned off meanwhile"
-        if self.is_in_cooldown():
-            return "not paired, already tried recently"
+        if not self.has_resets_left():
+            return f"not paired, gave up after {MAX_RESETS} power cycles"
 
         def is_bonded() -> bool:
             return box.audio_links(self.soundbar_name).is_bonded
@@ -200,6 +202,7 @@ class SoundbarKeeper:
         if not paired:
             return "not paired: soundbar not found after a power cycle"
         if self.wait_for_audio(box, RECONNECT_SECONDS):
+            self.resets_in_a_row = 0
             return "paired and connected after a power cycle" if was_reset else "paired and connected"
         return "paired, waiting to connect"
 
@@ -207,8 +210,8 @@ class SoundbarKeeper:
         """Power cycle a soundbar that stays connected yet keeps rejecting A2DP starts."""
         if not self.is_box_on():
             return "box turned off meanwhile"
-        if self.is_in_cooldown():
-            return "failing to start, already power cycled recently"
+        if not self.has_resets_left():
+            return f"failing to start, gave up after {MAX_RESETS} power cycles"
         self.failures_after = latest_failure
         self.request_reset("soundbar: connected but A2DP start failed, power cycle requested")
         time.sleep(POWER_CYCLE_SECONDS)  # wait until the plug actually cut and restarted the soundbar
@@ -220,21 +223,24 @@ class SoundbarKeeper:
             return "still silent after a power cycle"
         if len(box.recent_start_failures(self.failures_after)) >= MIN_START_FAILURES:
             return "still failing to start after a power cycle"
+        self.resets_in_a_row = 0
         return "connected after a power cycle"
 
     def power_cycle_silent(self, box: SoundbarBox) -> str:
         """Power cycle a bonded soundbar that stayed silent after a Bluetooth restart."""
         if not self.is_box_on():
             return "box turned off meanwhile"
-        if self.is_in_cooldown():
-            return "silent, already power cycled recently"
+        if not self.has_resets_left():
+            return f"silent, gave up after {MAX_RESETS} power cycles"
         self.request_reset("soundbar: silent, power cycle requested")
         if self.wait_for_audio(box, POWER_CYCLE_SECONDS):
+            self.resets_in_a_row = 0
             return "connected after a power cycle"
         if not self.is_box_on():
             return "box turned off meanwhile"
         box.restart_bluetooth()
         if self.wait_for_audio(box, RECONNECT_SECONDS):
+            self.resets_in_a_row = 0
             return "connected after a power cycle and a Bluetooth restart"
         return "still silent after a power cycle"
 
@@ -246,13 +252,18 @@ class SoundbarKeeper:
             return self.pair_and_connect(box)
         if current.is_connected:
             failures = box.recent_start_failures(self.failures_after)
-            return self.reset_frozen(box, failures[-1]) if len(failures) >= MIN_START_FAILURES else "connected"
+            if len(failures) >= MIN_START_FAILURES:
+                return self.reset_frozen(box, failures[-1])
+            self.resets_in_a_row = 0
+            return "connected"
         if self.wait_for_audio(box, SELF_CONNECT_SECONDS):
+            self.resets_in_a_row = 0
             return "connected"
         if not self.is_box_on():
             return "box turned off meanwhile"
         box.restart_bluetooth()
         if self.wait_for_audio(box, RECONNECT_SECONDS):
+            self.resets_in_a_row = 0
             return "connected after a Bluetooth restart"
         return self.power_cycle_silent(box)
 

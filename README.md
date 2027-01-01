@@ -118,9 +118,9 @@ venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC 
 1. The box gets 10 s to connect by itself (if already connected, recent `A2DP start request failed` errors trigger a
    power cycle directly, since a frozen soundbar can keep the link open).
 2. Its Bluetooth is restarted, which makes Android call its last audio device (the box's remote drops for a moment).
-3. Still silent: one power cycle is requested, at most one every 10 minutes. The plugin logs
-   `Soundbar power cycle requested`; a homebridge-dummy switch with a `LOG` condition on that line can then drive a
-   smart plug, through a HomeKit automation.
+3. Still silent: up to 3 power cycles in a row (no cooldown), until the soundbar recovers or the box is turned off and
+   on again. The plugin logs `Soundbar power cycle requested`; a homebridge-dummy switch with a `LOG` condition on that
+   line can then drive a smart plug, through a HomeKit automation.
 4. If the soundbar asks to pair again after a restart, its `Associer`/`Pair` prompt is confirmed automatically; if the
    box lost the bond altogether, the bridge opens `AddAccessoryActivity`, power cycles once if needed, and pairs it.
 
