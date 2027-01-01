@@ -383,51 +383,44 @@ class SoundbarTest(unittest.TestCase):
         for attempt in range(1, soundbar.MAX_RESETS + 1):
             self.assertEqual(self.bring_back(), ("still silent after a power cycle", 2, attempt))
         self.assertEqual(self.bring_back(), (f"silent, gave up after {soundbar.MAX_RESETS} power cycles", 1, 5))
-        # A new power-on check restores the retry budget right away.
+        # A new power-on check restores the retry budget and retries up to MAX_RESETS times.
         with mock.patch("builtins.print"):
             self.keeper.check(FakeBox(self.clock))
-        self.assertEqual(self.keeper.resets_requested, 6)
+        self.assertEqual(self.keeper.resets_requested, 10)
         # Recovering also restores the retry budget right away.
         with mock.patch("builtins.print"):
-            self.keeper.recheck(FakeBox(self.clock, back_at=0))
+            self.keeper.check(FakeBox(self.clock, back_at=0))
         self.assertEqual(self.keeper.resets_in_a_row, 0)
 
     def test_no_power_cycle_once_the_box_is_off(self):
         self.is_on = False
         self.assertEqual(self.bring_back(), ("box turned off meanwhile", 0, 0))
 
-    def test_a_soundbar_that_drops_while_the_box_is_on_is_recovered(self):
+    def test_a_healthy_soundbar_is_checked_once_at_power_on(self):
         healthy = FakeBox(self.clock, back_at=0)
-        dropped = FakeBox(self.clock)
         headphones = FakeBox(self.clock, is_other_connected=True)
-        with mock.patch("builtins.print") as printed:
-            self.keeper.recheck(healthy)
-            self.keeper.recheck(headphones)
-            self.is_on = False
-            self.keeper.recheck(dropped)
-            self.assertEqual(dropped.restarts, 0)
-            self.is_on = True
-            self.assertEqual(printed.call_count, 0)
-            for attempt in range(1, soundbar.MAX_RESETS + 1):
-                self.keeper.recheck(dropped)
-                self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * attempt, attempt))
-            self.keeper.recheck(dropped)  # limit reached: no more retries or Bluetooth restarts
-            self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * soundbar.MAX_RESETS, 5))
-        self.assertTrue(healthy.is_closed and dropped.is_closed and headphones.is_closed)
-        broken = mock.Mock(connect=mock.Mock(return_value=False))
-        self.keeper.resets_in_a_row = 0
-        with mock.patch("builtins.print") as printed:
-            self.keeper.recheck(broken)
-            self.assertEqual(printed.call_count, 0)
+        with (
+            mock.patch.object(healthy, "connect", wraps=healthy.connect) as healthy_connect,
+            mock.patch.object(headphones, "connect", wraps=headphones.connect) as headphones_connect,
+            mock.patch("builtins.print") as printed,
+        ):
+            self.keeper.check(healthy)
+            self.keeper.check(headphones)
+        self.assertEqual((healthy_connect.call_count, headphones_connect.call_count), (1, 1))
+        self.assertEqual((healthy.restarts, headphones.restarts, self.keeper.resets_requested), (0, 0, 0))
+        self.assertEqual(printed.call_count, 2)
+        self.assertTrue(healthy.is_closed and headphones.is_closed)
 
-    def test_a_recheck_never_touches_a_box_after_the_reset_limit(self):
+    def test_a_silent_power_on_retries_up_to_the_limit_in_one_session(self):
         dropped = FakeBox(self.clock)
-        with mock.patch("builtins.print"):
-            for _ in range(soundbar.MAX_RESETS):
-                self.keeper.recheck(dropped)
-        with mock.patch.object(dropped, "connect") as connect:
-            self.keeper.recheck(dropped)
-            self.assertFalse(connect.called)
+        with (
+            mock.patch.object(dropped, "connect", wraps=dropped.connect) as connect,
+            mock.patch("builtins.print"),
+        ):
+            self.keeper.check(dropped)
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual((dropped.restarts, self.keeper.resets_requested), (2 * soundbar.MAX_RESETS, 5))
+        self.assertTrue(dropped.is_closed)
 
     def test_start_failures_are_parsed_across_the_year_boundary(self):
         log = "\n".join(
@@ -457,18 +450,19 @@ class SoundbarTest(unittest.TestCase):
         frozen = FakeBox(self.clock, back_at=0)
         frozen.failures = [t1]
         with mock.patch("builtins.print") as printed:
-            self.keeper.recheck(frozen)  # single glitch ignored
-            self.assertEqual((frozen.restarts, self.keeper.resets_requested, printed.call_count), (0, 0, 0))
+            self.keeper.check(frozen)  # single glitch ignored
+            self.assertEqual((frozen.restarts, self.keeper.resets_requested), (0, 0))
+            printed.assert_called_once_with("soundbar:", "connected", flush=True)
             frozen.failures = [t1, t2]
             frozen.box_now = soundbar.datetime(2026, 12, 31, 2, 6, 40)
-            self.keeper.recheck(frozen)
+            self.keeper.check(frozen)
         self.assertEqual((frozen.restarts, self.keeper.resets_requested), (1, 1))
         self.assertEqual(self.keeper.failures_after, frozen.box_now)
         self.assertEqual(self.clock[0], 1000.0 + soundbar.POWER_CYCLE_SECONDS)
         # Old failures (and failures emitted during the cut window) do not trigger a second reset.
-        with mock.patch("builtins.print") as printed:
-            self.keeper.recheck(frozen)
-            self.assertEqual((frozen.restarts, self.keeper.resets_requested, printed.call_count), (1, 1, 0))
+        with mock.patch("builtins.print"):
+            self.keeper.check(frozen)
+        self.assertEqual((frozen.restarts, self.keeper.resets_requested), (1, 1))
 
     def test_a_frozen_soundbar_still_failing_after_reset_is_reported(self):
         t1 = soundbar.datetime(2026, 12, 31, 2, 5, 48)
@@ -543,19 +537,10 @@ class SoundbarTriggerTest(unittest.TestCase):
         self.bridge.soundbar_keeper.resets_requested = 3
         self.assertEqual(self.bridge.read_state(), {"etat": "injoignable", "allume": False, "resets_barre": 3})
 
-    def test_a_staying_on_box_keeps_watching_its_soundbar(self):
-        self.bridge.state["status"] = self.bridge.STATUS_OK
-        self.bridge.remote.is_on = True
-        with mock.patch.object(self.bridge, "time", mock.Mock(sleep=mock.Mock(side_effect=[None, StopIteration]))):
-            with self.assertRaises(StopIteration):
-                self.bridge.watch_soundbar()
-        self.assertEqual(self.started.call_count, 1)
-        self.assertEqual(self.bridge.threading.Thread.call_args.kwargs["target"], self.bridge.soundbar_keeper.recheck)
-        self.bridge.remote.is_on = False
-        with mock.patch.object(self.bridge, "time", mock.Mock(sleep=mock.Mock(side_effect=[None, StopIteration]))):
-            with self.assertRaises(StopIteration):
-                self.bridge.watch_soundbar()
-        self.assertEqual(self.started.call_count, 1)
+    def test_no_periodic_soundbar_watcher_is_started(self):
+        self.assertFalse(hasattr(self.bridge, "watch_soundbar"))
+        self.bridge.follow_power(True)
+        self.assertEqual(self.bridge.threading.Thread.call_args.kwargs["target"], self.bridge.soundbar_keeper.check)
 
 
 class NightRestartTest(unittest.TestCase):
