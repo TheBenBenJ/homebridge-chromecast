@@ -1,9 +1,8 @@
 """Bring a Bluetooth soundbar back when the box turns on without it.
 
 Seen on a Xiaomi box: some wake-ups never try to reach the soundbar, and the soundbar sometimes stops answering until
-its power is cut. So, at each power on (and every 30 s while the box stays on): let the box connect by itself, then
-restart its Bluetooth (Android calls its last audio device back when Bluetooth starts), then ask for a power cycle of
-the soundbar, once.
+its power is cut. So, at each power on: let the box connect by itself, then restart its Bluetooth (Android calls its
+last audio device back when Bluetooth starts), then ask for a power cycle of the soundbar, up to MAX_RESETS times.
 
 The Android TV Remote protocol says nothing about Bluetooth, hence adb (box_shell.py).
 """
@@ -21,10 +20,17 @@ SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
 MAX_RESETS = 5  # no cooldown: retry right away, then stop until recovery or the next power on
-RECHECK_SECONDS = 30  # catches a soundbar that drops after the box woke up
 START_FAILURE_WINDOW_SECONDS = 45
 CLOCK_SKEW_SECONDS = 5  # logcat timestamps can fall just after `date` ran
 MIN_START_FAILURES = 2  # one glitch is ignored; a frozen soundbar fails every 15 s
+RETRY_OUTCOMES = frozenset(
+    {
+        "still silent after a power cycle",
+        "still failing to start after a power cycle",
+        "not paired: soundbar not found after a power cycle",
+        "paired, waiting to connect",
+    }
+)
 
 BONDED_DEVICE = re.compile(r"^\s+(?P<address>(?:[0-9A-F]{2}:){5}[0-9A-F]{2}) \[[^]]*\] (?P<name>.+?)\s*$", re.M)
 # dumpsys hides the start of the addresses here: XX:XX:XX:XX:44:AD.
@@ -152,31 +158,20 @@ class SoundbarKeeper:
         print(message, flush=True)
 
     def check(self, box: SoundbarBox) -> None:
-        """Run the whole sequence and print its outcome. Never raises: the bridge must survive a failed check."""
+        """Run the power-on sequence, retrying up to MAX_RESETS times while the box stays on.
+
+        Never raises: the bridge must survive a failed check.
+        """
         self.resets_in_a_row = 0
         try:
             with connected(box):
-                outcome = self.bring_back(box)
+                while True:
+                    outcome = self.bring_back(box)
+                    print("soundbar:", outcome, flush=True)
+                    if outcome not in RETRY_OUTCOMES or not self.is_box_on() or not self.has_resets_left():
+                        return
         except (BoxUnreachableError, *ADB_ERRORS) as error:
-            outcome = f"check stopped: {error}"
-        print("soundbar:", outcome, flush=True)
-
-    def recheck(self, box: SoundbarBox) -> None:
-        """Watch for a drop or frozen stream while the box stays on; silent when healthy or after MAX_RESETS."""
-        if not self.is_box_on() or not self.has_resets_left():
-            return
-        try:
-            with connected(box):
-                links = box.audio_links(self.soundbar_name)
-                if links.is_other_connected:
-                    return
-                if links.is_connected and len(box.recent_start_failures(self.failures_after)) < MIN_START_FAILURES:
-                    self.resets_in_a_row = 0
-                    return
-                outcome = self.bring_back(box, links)
-        except (BoxUnreachableError, *ADB_ERRORS):
-            return
-        print("soundbar:", outcome, flush=True)
+            print("soundbar:", f"check stopped: {error}", flush=True)
 
     def pair_and_connect(self, box: SoundbarBox) -> str:
         """Scan and pair an unbonded soundbar, power cycling it once if it is not yet discoverable."""
@@ -244,8 +239,8 @@ class SoundbarKeeper:
             return "connected after a power cycle and a Bluetooth restart"
         return "still silent after a power cycle"
 
-    def bring_back(self, box: SoundbarBox, links: AudioLinks | None = None) -> str:
-        current = box.audio_links(self.soundbar_name) if links is None else links
+    def bring_back(self, box: SoundbarBox) -> str:
+        current = box.audio_links(self.soundbar_name)
         if current.is_other_connected:
             return "connected"
         if not current.is_bonded:
