@@ -149,17 +149,18 @@ A Xiaomi box (MiTV-AFMU0, Android 14) counts how many times it was turned off si
 down instead of sleeping: no Wake-on-LAN packet, hence no HomeKit button, turns it on again, only its own remote. Its
 log then says `sys.boot.reason: shutdown,max_str_count_shutdown`.
 
-Give an hour (0 to 21) as last argument, and the bridge counts too, then restarts the box from that hour on, once it was
-turned off 20 times:
+Give an hour (0 to 16) as last argument, and the bridge counts too, then restarts the box within the 8 hours that
+follow, once it was turned off 20 times:
 
 ```sh
 venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address> "<soundbar name>" 4
 ```
 
-It restarts only a box that is off, and tries once a night. HDMI-CEC is off meanwhile, so that the TV stays off; if the
-box stops answering before it is on again, the bridge tries again every 20 minutes. It needs adb on the box, set up as for
-the soundbar above. Android turns wireless debugging off at each restart: something on the box has to turn it on again,
-such as [airplay-chromecast](https://github.com/TheBenBenJ/airplay-chromecast), otherwise the bridge loses adb.
+It restarts only a box that is off: one that is on is looked at again every 20 minutes. A restart that fails is tried
+again the next night. HDMI-CEC is off meanwhile, so that the TV stays off; if the box stops answering before it is on
+again, the bridge tries again every 20 minutes. It needs adb on the box, set up as for the soundbar above. Android turns
+wireless debugging off at each restart: something on the box has to turn it on again, such as
+[airplay-chromecast](https://github.com/TheBenBenJ/airplay-chromecast), otherwise the bridge loses adb.
 Each try prints one `night restart: ...` line.
 
 ### Optional: play a video or a channel

@@ -645,12 +645,18 @@ class NightRestartTest(unittest.TestCase):
 
     def test_only_at_night(self):
         self.turn_off(night_restart.MAX_TURN_OFFS)
-        for hour, expected in ((3, False), (7, False), (22, False), (6, True)):
+        for hour, expected in ((3, False), (12, False), (22, False), (11, True)):
             self.assertEqual(self.is_restarted(self.check(hour=hour)), expected, hour)
 
-    def test_a_box_that_is_on_is_left_alone_until_the_next_night(self):
+    def test_a_box_that_is_on_is_left_alone_until_it_is_turned_off(self):
         self.turn_off(night_restart.MAX_TURN_OFFS)
-        self.assertFalse(self.is_restarted(self.check(power="mWakefulness=Awake")))
+        for hour in (4, 5):
+            self.assertFalse(self.is_restarted(self.check(hour=hour, power="mWakefulness=Awake")))
+        self.assertTrue(self.is_restarted(self.check(hour=8)))
+
+    def test_a_box_that_refuses_is_tried_once_a_night(self):
+        self.turn_off(night_restart.MAX_TURN_OFFS)
+        self.assertFalse(self.is_restarted(self.check(power="adb: device offline")))
         self.assertFalse(self.is_restarted(self.check(hour=5)))
         self.assertTrue(self.is_restarted(self.check(day=2)))
 

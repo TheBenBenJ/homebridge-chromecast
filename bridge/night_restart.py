@@ -24,13 +24,14 @@ from wake_on_lan import kept_awake
 
 ADB_SOCKET = Path.home() / ".homebridge/chromecast/adb-restart.sock"  # one adb server per user of the box
 MAX_TURN_OFFS = 20  # the 30th shuts the box down; the margin is for the ones the bridge did not see
-WINDOW_HOURS = 3
+WINDOW_HOURS = 8  # long enough for a box still on at the first checks
 CHECK_SECONDS = 1200
 START_SECONDS = 180  # the box is back in about a minute
 CEC_START_SECONDS = 5  # setting CEC back wakes the box a second later: not after it was turned off
 RESTART = "reboot"
 SLEEP = "input keyevent SLEEP"
 WAKEFULNESS = "mWakefulness="
+STILL_ON = "not done: the box is on"
 CEC = "cmd hdmi_control cec_setting {} hdmi_cec_enabled"  # prints "hdmi_cec_enabled = 1"
 
 
@@ -85,7 +86,7 @@ class NightRestarter:
         self.count_file.write_text(str(self.count() + 1), encoding="ascii")
 
     def is_due(self, now: datetime) -> bool:
-        """One try a night: a box that refuses is not woken up every 20 minutes."""
+        """One try a night, so as not to wake up a box that refuses every 20 minutes. Finding it on is not a try."""
         is_night = self.hour <= now.hour < self.hour + WINDOW_HOURS
         return is_night and self.last_try != now.date() and self.count() >= MAX_TURN_OFFS
 
@@ -110,7 +111,7 @@ class NightRestarter:
             outcome = f"not finished: {error}"
         finally:
             self.is_working = False
-        if is_due:
+        if is_due and outcome != STILL_ON:
             self.last_try = now.date()
         print("night restart:", outcome, flush=True)
 
@@ -122,7 +123,7 @@ class NightRestarter:
                 self.turn_off(box)
         if not is_due:
             return "HDMI-CEC back on"
-        return self.restart(box) if was_off else "not done: the box is on"
+        return self.restart(box) if was_off else STILL_ON
 
     def find_box(self) -> BoxShell:
         host = self.find_host()
