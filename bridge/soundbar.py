@@ -2,7 +2,8 @@
 
 Seen on a Xiaomi box: some wake-ups never try to reach the soundbar, and the soundbar sometimes stops answering until
 its power is cut. So, at each power on: let the box connect by itself, then restart its Bluetooth (Android calls its
-last audio device back when Bluetooth starts), then ask for a power cycle of the soundbar, up to MAX_RESETS times.
+last audio device back when Bluetooth starts), then ask for a power cycle of the soundbar, up to MAX_RESETS times. Then
+watch it until the box turns off, over the same adb connection: Android shows a message on the TV at each new one.
 
 The Android TV Remote protocol says nothing about Bluetooth, hence adb (box_shell.py).
 """
@@ -20,6 +21,9 @@ SELF_CONNECT_SECONDS = 10  # the box's own attempt, when it makes one
 RECONNECT_SECONDS = 15  # Android gives up on a silent device after about 11 s
 POWER_CYCLE_SECONDS = 35  # request seen by the plugin (10 s at most), 10 s without power, start of the soundbar
 MAX_RESETS = 5  # no cooldown: retry right away, then stop until recovery or the next power on
+WATCH_SECONDS = 15
+DROP_GRACE_SECONDS = 20  # a soundbar whose power was cut comes back by itself once it has started
+RETRY_SECONDS = 30  # before another adb connection, when one failed
 START_FAILURE_WINDOW_SECONDS = 45
 CLOCK_SKEW_SECONDS = 5  # logcat timestamps can fall just after `date` ran
 MIN_START_FAILURES = 2  # one glitch is ignored; a frozen soundbar fails every 15 s
@@ -158,20 +162,60 @@ class SoundbarKeeper:
         print(message, flush=True)
 
     def check(self, box: SoundbarBox) -> None:
-        """Run the power-on sequence, retrying up to MAX_RESETS times while the box stays on.
+        """Bring the soundbar back at power on, then watch it until the box turns off.
 
         Never raises: the bridge must survive a failed check.
         """
         self.resets_in_a_row = 0
-        try:
-            with connected(box):
-                while True:
-                    outcome = self.bring_back(box)
-                    print("soundbar:", outcome, flush=True)
-                    if outcome not in RETRY_OUTCOMES or not self.is_box_on() or not self.has_resets_left():
-                        return
-        except (BoxUnreachableError, *ADB_ERRORS) as error:
-            print("soundbar:", f"check stopped: {error}", flush=True)
+        last_error = ""
+        while True:
+            try:
+                with connected(box):
+                    self.watch(box)
+            except (BoxUnreachableError, *ADB_ERRORS) as error:
+                if str(error) != last_error:  # once, not every RETRY_SECONDS
+                    print("soundbar:", f"check stopped: {error}", flush=True)
+                last_error = str(error)
+            if not self.wait_while_on(RETRY_SECONDS):
+                return
+
+    def watch(self, box: SoundbarBox) -> None:
+        self.bring_back_for_good(box)
+        while self.wait_while_on(WATCH_SECONDS):
+            links = box.audio_links(self.soundbar_name)
+            if links.is_other_connected or (links.is_connected and not self.is_frozen(box)):
+                self.resets_in_a_row = 0
+                continue
+            if not self.has_resets_left():
+                continue
+            print("soundbar: lost while the box is on", flush=True)
+            if not links.is_connected and self.wait_for_audio(box, DROP_GRACE_SECONDS):
+                print("soundbar: connected again by itself", flush=True)
+                continue
+            self.bring_back_for_good(box)
+
+    def wait_while_on(self, seconds: float) -> bool:
+        """False as soon as the box is off: its adb connection must be closed before it sleeps, 10 s later."""
+        deadline = time.monotonic() + seconds
+        while self.is_box_on():
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(1)
+        return False
+
+    def is_frozen(self, box: SoundbarBox) -> bool:
+        return len(box.recent_start_failures(self.failures_after)) >= MIN_START_FAILURES
+
+    def bring_back_for_good(self, box: SoundbarBox) -> None:
+        """Try again after each failed power cycle, up to MAX_RESETS while the box stays on."""
+        while True:
+            outcome = self.bring_back(box)
+            print("soundbar:", outcome, flush=True)
+            if outcome not in RETRY_OUTCOMES or not self.is_box_on():
+                return
+            if not self.has_resets_left():
+                print(f"soundbar: gave up after {MAX_RESETS} power cycles, until it connects by itself", flush=True)
+                return
 
     def pair_and_connect(self, box: SoundbarBox) -> str:
         """Scan and pair an unbonded soundbar, power cycling it once if it is not yet discoverable."""
@@ -216,7 +260,7 @@ class SoundbarKeeper:
         box.restart_bluetooth()
         if not self.wait_for_audio(box, RECONNECT_SECONDS):
             return "still silent after a power cycle"
-        if len(box.recent_start_failures(self.failures_after)) >= MIN_START_FAILURES:
+        if self.is_frozen(box):
             return "still failing to start after a power cycle"
         self.resets_in_a_row = 0
         return "connected after a power cycle"
