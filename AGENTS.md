@@ -12,7 +12,7 @@ Quick reference for coding agents working in this repository. Rules: [`CLAUDE.md
 | `bridge/wake_on_lan.py` | Keeps a deeply sleeping box awake with repeated Wake-on-LAN packets, for both scripts. |
 | `bridge/box_shell.py` | adb shell of the box (private adb server, current port found through avahi). |
 | `bridge/playback.py` | `POST /lancer`: starts a YouTube video or a TiviMate channel, reading the screen on the way. |
-| `bridge/soundbar.py` | Brings the box's Bluetooth soundbar back at power on, over adb; asks the plugin for a power cycle as last resort. |
+| `bridge/soundbar.py` | Brings the box's Bluetooth soundbar back at power on and while the box stays on, over one adb connection; asks the plugin for a power cycle as last resort. |
 | `bridge/soundbar_pairing.py` | Confirms the soundbar's pairing dialog and re-pairs it through `AddAccessoryActivity` when unbonded. |
 | `bridge/night_restart.py` | Counts the times the box is turned off and restarts it by night, before its firmware shuts it down. |
 | `bridge/requirements.txt` | Pinned Python dependencies of the bridge. |

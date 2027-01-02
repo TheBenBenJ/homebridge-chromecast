@@ -8,7 +8,7 @@ Usage: chromecast-bridge.py <Chromecast name> [Chromecast MAC address [Bluetooth
 
 The MAC address is for a box that sleeps deeply, unreachable while it is off: it then counts as off, and the
 power key wakes it up over Wake-on-LAN.
-The soundbar name (or its start) turns on the check of soundbar.py at each power on of the box.
+The soundbar name (or its start) turns on the check of soundbar.py, from each power on of the box until it turns off.
 The restart hour (0 to 21) is for a box that shuts itself down after being turned off too many times: night_restart.py
 restarts it before that, from this hour on.
 
@@ -143,7 +143,7 @@ night_restarter = None if RESTART_HOUR is None else NightRestarter(CERT_DIR, RES
 
 
 def start_soundbar_check() -> None:
-    """Run one soundbar check at a time in a thread, never during a night restart."""
+    """Watch the soundbar in one thread until the box turns off, never during a night restart."""
     global soundbar_thread
     if soundbar_keeper is None or (night_restarter and night_restarter.is_working):
         return

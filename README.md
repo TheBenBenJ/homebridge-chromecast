@@ -107,9 +107,9 @@ venv/bin/python bridge/cec-wake.py <TV MAC address> "<Chromecast name>" <Chromec
 
 ### Optional: bring a Bluetooth soundbar back
 
-Some boxes do not always reconnect to their Bluetooth soundbar when they wake up. With the start of its Bluetooth
-name as last argument, the bridge checks it at each power on of the box (never periodically while it stays on, so the
-box does not show repeated wireless debugging notifications):
+Some boxes do not always reconnect to their Bluetooth soundbar when they wake up, or lose it while they stay on. With
+the start of its Bluetooth name as last argument, the bridge checks it at each power on of the box, then every 15 s until
+the box turns off:
 
 ```sh
 venv/bin/python bridge/chromecast-bridge.py "<Chromecast name>" <Chromecast MAC address> "<soundbar name>"
@@ -134,6 +134,14 @@ adb -L localfilesystem:$HOME/.homebridge/chromecast/adb.sock kill-server
 
 Android forgets a pairing unused for 7 days, unless `settings put global adb_allowed_connection_time 0` was run in an
 adb shell. Each attempt prints one `soundbar: ...` line with its outcome.
+
+A soundbar lost while the box is on gets 20 s to come back by itself before the steps above. All of it goes through one
+adb connection, kept open until the box turns off, because Android shows « Wireless debugging connected » on the TV at
+each new one. To hide that message for good (10 years; `cmd notification unsnooze` shows it again):
+
+```sh
+adb shell "cmd notification snooze --for 315360000000 '-1|android|62|null|1000'"
+```
 
 ### Optional: a box that shuts itself down
 
